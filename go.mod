@@ -1,10 +1,16 @@
 module github.com/metacubex/mihomo
 
-go 1.25.0
+go 1.26
 
-// Keep runtime GODEBUG defaults at the go1.20 level upstream declares: the go
-// line is 1.25 only because klauspost/compress v1.20.4 needs it.
-godebug default=go1.20
+// Opt into modern TLS/crypto GODEBUG defaults (including hybrid PQ key exchange);
+// compat/release builds use Go 1.26+.
+godebug (
+	tlsmlkem=1
+	tlssecpmlkem=1
+	tlssha1=0
+	rsa1024min=1
+	x509sha256skid=1
+)
 
 require (
 	github.com/bahlo/generic-list-go v0.2.0
