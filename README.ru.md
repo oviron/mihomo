@@ -9,7 +9,7 @@
 <p>
   <a href="https://github.com/oviron/mihomo/releases/latest"><img src="https://img.shields.io/github/v/release/oviron/mihomo?style=flat-square&color=FF6B00&logo=github" alt="Последний релиз"></a>
   <a href="https://github.com/oviron/mihomo/actions/workflows/oviron-test.yml"><img src="https://img.shields.io/github/actions/workflow/status/oviron/mihomo/oviron-test.yml?branch=compat&style=flat-square&logo=githubactions&logoColor=white&label=compat%20tests" alt="Тесты"></a>
-  <a href="https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34"><img src="https://img.shields.io/badge/upstream%20base-MetaCubeX%2Fmihomo%20v1.19.34-162B3D?style=flat-square" alt="База апстрима"></a>
+  <a href="https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35"><img src="https://img.shields.io/badge/upstream%20base-MetaCubeX%2Fmihomo%20v1.19.35-162B3D?style=flat-square" alt="База апстрима"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/oviron/mihomo?style=flat-square&color=2B6CB0" alt="Лицензия GPL-3.0"></a>
 </p>
 
@@ -42,12 +42,12 @@
 
 ## Чего сейчас не хватает в апстриме
 
-| Область | Апстрим `v1.19.34` | Этот набор патчей | Слой |
+| Область | Апстрим `v1.19.35` | Этот набор патчей | Слой |
 | :--- | :--- | :--- | :--- |
 | **TLS-отпечатки браузеров** | `firefox` = Firefox 148; нет Chrome 155 | `firefox` = Firefox 158 (с 240-байтным GREASE ECH и X25519MLKEM768); добавлен `chrome155` | `utls` |
 | **P-256 key share и zstd CVE** | Теряет приватный ключ P-256; `klauspost/compress v1.17.9` | Сохраняет все классические key share; обновлён `klauspost/compress` до `v1.20.4` (`GHSA-fpmh-frq8-7rj8`) | `utls` |
 | **Паддинг XTLS Vision** | Не паддит внутренний ClientHello ≥ 900 Б (выдаёт размер PQ ClientHello) | Поддерживает закон паддинга `testseed` из Xray и ждёт целые TLS-записи перед direct copy | `compat` |
-| **Совместимость XHTTP / HTTPUpgrade / gRPC / REALITY** | Мелкие расхождения опций и заголовков с Xray-core 26.11.9 | Дефолты XHTTP, `?ed=N`, `client-version`, `grpc-opts.authority`, только гибридные отпечатки для `random` поверх REALITY, фикс протухшего пула XHTTP (#3479) | `compat` |
+| **Совместимость XHTTP / HTTPUpgrade / gRPC / REALITY** | Мелкие расхождения опций и заголовков с Xray-core 26.11.9 | Дефолты XHTTP, `?ed=N`, `client-version`, `grpc-opts.authority` | `compat` |
 | **SOCKS5 / VLESS enc / XUDP** | Игнорирует код отказа SOCKS5; лимит 17000 Б; XUDP ID на процесс | Проверка кода ответа SOCKS5, лимит 16640 Б, переменная `MIHOMO_XUDP_BASEKEY` | `compat` |
 | **Новые транспорты Xray** | Пока не реализованы | Клиентская поддержка `finalmask`, `Mux.Cool`, `MASQUE`, `XDrive`, `xdns` | `full` |
 
@@ -57,7 +57,7 @@
 
 - **Без долгосрочного расхождения:** структура модулей и формат конфига остаются совместимыми с апстримом `MetaCubeX/mihomo`.
 - **Сброс патчей при ребейзе:** на каждый новый тег апстрима ветки перебазируются снизу вверх (`utls` → `compat` → `full`), а патчи, уже попавшие в апстрим, удаляются.
-- **Теги релизов:** `v<upstream>-<layer>.<n>` (например `v1.19.34-compat.2`), бинарники `linux-arm64` и `darwin-arm64` с `SHA256SUMS`.
+- **Теги релизов:** `v<upstream>-<layer>.<n>` (например `v1.19.35-compat.2`), бинарники `linux-arm64` и `darwin-arm64` с `SHA256SUMS`.
 - **Общая документация mihomo:** см. [wiki.metacubex.one](https://wiki.metacubex.one/) и [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo).
 
 ## Экосистема Flint
