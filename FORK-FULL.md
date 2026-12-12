@@ -16,6 +16,13 @@ module, `github.com/yuin/gopher-lua` v1.1.1, for the Lua scripts of the `noise`
 mask. The commit-by-commit history of the layer is under the tag
 `v1.19.34-oviron.3`.
 
+Build the layer with `-tags with_gvisor,http2legacy`, as both workflows do.
+On Go 1.27 `golang.org/x/net/http2` (v0.64.0 here) sends
+its requests through `net/http`, which refuses the `:protocol` pseudo-header
+of an extended CONNECT; `http2legacy` keeps the client of x/net that sends it.
+Without the tag MASQUE over HTTP/2 (`network: h2`) fails with an error that
+names the tag; MASQUE over HTTP/3 is not affected.
+
 mihomo as a client of an Xray-core v26.11.9 server. Everything below is turned
 on by a key; without the new keys the fork behaves like upstream, with the
 exceptions listed in [What changed without a key](#what-changed-without-a-key).
