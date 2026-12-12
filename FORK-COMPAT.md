@@ -48,6 +48,11 @@ Fewer than four values mean Xray's defaults. Without the key nothing changes.
 
 ## Smaller fixes
 
+- Dependencies with known vulnerabilities on reachable code are raised:
+  `golang.org/x/net` v0.64.0 (GO-2026-7051, GO-2026-6603, GO-2026-6610,
+  GO-2026-6611, GO-2026-6612, GO-2026-6617), `github.com/gobwas/ws` v1.5.0
+  (GO-2026-6940) and `github.com/andybalholm/brotli` v1.2.7 (GO-2026-6888).
+  `golang.org/x/crypto` follows to v0.60.0.
 - The SOCKS5 outbound fails a request the server rejected; the reply code used
   to be ignored and the client went on with a garbage address.
 - VLESS `encryption` bounds a record by 16640 bytes like Xray-core, not by
