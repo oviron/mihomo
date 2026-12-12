@@ -103,6 +103,7 @@ type xhttpLeg struct {
 	alpn        []string
 	tlsConfig   vmess.TLSConfig
 	keepAlive   time.Duration
+	h2Window    int // max-receive-buffer-per-stream
 }
 
 func (l *xhttpLeg) serverName() string {
@@ -168,6 +169,7 @@ func (l *xhttpLeg) transport() http.RoundTripper {
 		},
 		l.alpn,
 		l.keepAlive,
+		l.h2Window,
 	)
 }
 
@@ -181,6 +183,10 @@ func newXHTTPClient(t xhttpTransport) (*xhttp.Client, error) {
 		tls:         t.TLS,
 		alpn:        t.ALPN,
 		tlsConfig:   t.TLSConfig,
+		h2Window:    opts.MaxReceiveBufferPerStream,
+	}
+	if upload.h2Window < 0 || int64(upload.h2Window) > 1<<31-1 {
+		return nil, fmt.Errorf("xhttp max-receive-buffer-per-stream must be between 0 and 2147483647 bytes")
 	}
 
 	if err := finalmask.QuicParamsOf(upload.dialer).CheckHTTP3(upload.alpn); err != nil {
@@ -243,6 +249,10 @@ func newXHTTPClient(t xhttpTransport) (*xhttp.Client, error) {
 		download.addr = net.JoinHostPort(download.server, strconv.Itoa(lo.FromPtrOr(ds.Port, t.Port)))
 		download.tls = lo.FromPtrOr(ds.TLS, t.TLS)
 		download.alpn = lo.FromPtrOr(ds.ALPN, t.ALPN)
+		download.h2Window = lo.FromPtrOr(ds.MaxReceiveBufferPerStream, upload.h2Window)
+		if download.h2Window < 0 || int64(download.h2Window) > 1<<31-1 {
+			return nil, fmt.Errorf("xhttp download-settings.max-receive-buffer-per-stream must be between 0 and 2147483647 bytes")
+		}
 		if err = finalmask.QuicParamsOf(download.dialer).CheckHTTP3(download.alpn); err != nil {
 			return nil, fmt.Errorf("xhttp download-settings: %w", err)
 		}
