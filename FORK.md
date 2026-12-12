@@ -29,20 +29,22 @@ oviron/utls requires `github.com/klauspost/compress` v1.20.4: before v1.20.2 a
 crafted zstd-compressed certificate panics the decoder on its own goroutine and
 takes the process down
 ([GHSA-fpmh-frq8-7rj8](https://github.com/klauspost/compress/security/advisories/GHSA-fpmh-frq8-7rj8)).
-That version needs Go 1.25, so the `go` line of this module is 1.25, not 1.20;
+oviron/utls also requires `golang.org/x/crypto` v0.55.0, which brings newer
+`golang.org/x/net`, `x/sys` and `x/sync` with it.
+Both need Go 1.25, so the `go` line of this module is 1.25, not 1.20;
 `godebug default=go1.20` keeps the runtime GODEBUG defaults (timers, TLS, x509,
 net/http) where upstream has them.
 
 What that means for `client-fingerprint`:
 
-| value | upstream v1.19.34 | this fork |
+| value | upstream v1.19.35 | this fork |
 |---|---|---|
 | `chrome` | Chrome 133 | Chrome 133, same ClientHello |
 | `firefox` | Firefox 148, with X25519MLKEM768 | Firefox 158, with X25519MLKEM768 |
 | `chrome155` | — | Chrome 155, with X25519MLKEM768 |
 | `firefox120` | Firefox 120 | Firefox 120, same ClientHello |
 | `safari` | Safari 26.3 | Safari 26.3 |
-| `random` | chrome, safari, ios, firefox weighted 6/3/2/1, picked once per process | same weights, with the `firefox` above |
+| `random` | chrome, safari, firefox weighted 6/3/1, picked once per process | same weights, with the `firefox` above |
 
 Firefox 158 is the ClientHello of current Firefox stable in normal browsing mode.
 It carries X25519MLKEM768, so Xray REALITY servers from 26.9 on accept it. Over
