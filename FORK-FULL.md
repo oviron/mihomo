@@ -9,8 +9,8 @@ the versions and the move to a new upstream release are in [FORK.md](FORK.md);
 the fixes this layer builds on are in [FORK-COMPAT.md](FORK-COMPAT.md), and
 their keys are listed here too, so that the table below is complete.
 
-The layer is built with Go 1.27: `go.mod` still declares Go 1.20 like
-upstream, and an older Go builds everything but the check behind
+The layer is built with Go 1.27: Go 1.26, the version `go.mod` of `compat`
+declares, builds everything but the check behind
 `reality-opts.mldsa65-verify`, which is then a config error. It adds one
 module, `github.com/yuin/gopher-lua` v1.1.1, for the Lua scripts of the `noise`
 mask. The commit-by-commit history of the layer is under the tag
