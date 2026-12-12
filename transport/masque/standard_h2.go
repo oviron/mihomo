@@ -57,6 +57,9 @@ func ConnectTunnelStandardH2(ctx context.Context, conn net.Conn, connectUri stri
 		return nil, nil, fmt.Errorf("connect-ip: failed to parse URI: %w", err)
 	}
 
+	if !h2ExtendedConnect {
+		return nil, nil, errors.New("connect-ip: MASQUE over HTTP/2 on Go 1.27 needs a build with -tags http2legacy")
+	}
 	// The HTTP library of this repository does not send extended CONNECT;
 	// golang.org/x/net/http2 does.
 	transport := &http2.Transport{
