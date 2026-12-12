@@ -22,8 +22,12 @@ jobs:
       - name: Go version of the layer
         id: go
         run: |
-          # the full layer has code that needs Go 1.27, the others are built like upstream
-          case "$GITHUB_REF_NAME" in *-full.*) echo "version=1.27" ;; *) echo "version=1.26" ;; esac >> "$GITHUB_OUTPUT"
+          # the full layer has code that needs Go 1.27, the others are built like upstream;
+          # http2legacy keeps the HTTP/2 client of x/net that sends extended CONNECT (MASQUE)
+          case "$GITHUB_REF_NAME" in
+            *-full.*) echo "version=1.27"; echo "tags=with_gvisor,http2legacy" ;;
+            *) echo "version=1.26"; echo "tags=with_gvisor" ;;
+          esac >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ steps.go.outputs.version }}
@@ -33,7 +37,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           export GOOS=${TARGET%/*} GOARCH=${TARGET#*/} CGO_ENABLED=0
-          go build -tags with_gvisor -trimpath -o mihomo -ldflags "\
+          go build -tags ${{ steps.go.outputs.tags }} -trimpath -o mihomo -ldflags "\
             -X 'github.com/metacubex/mihomo/constant.Version=${GITHUB_REF_NAME}' \
             -X 'github.com/metacubex/mihomo/constant.BuildTime=$(date -u)' \
             -w -s -buildid="
