@@ -25,9 +25,9 @@ jobs:
       - name: Layer
         id: layer
         run: |
-          if [ -f FORK-FULL.md ]; then echo "name=full"; echo "go=1.27"
-          elif [ -f FORK-COMPAT.md ]; then echo "name=compat"; echo "go=1.26"
-          else echo "name=utls"; echo "go=1.26"; fi >> "$GITHUB_OUTPUT"
+          if [ -f FORK-FULL.md ]; then echo "name=full"; echo "go=1.27"; echo "tags=with_gvisor,http2legacy"
+          elif [ -f FORK-COMPAT.md ]; then echo "name=compat"; echo "go=1.26"; echo "tags=with_gvisor"
+          else echo "name=utls"; echo "go=1.26"; echo "tags=with_gvisor"; fi >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ steps.layer.outputs.go }}
@@ -56,4 +56,4 @@ jobs:
           echo "UNBOUND_BIN=$RUNNER_TEMP/bin/unbound" >> "$GITHUB_ENV"
           echo "MINIO_BIN=$RUNNER_TEMP/bin/minio" >> "$GITHUB_ENV"
       - name: Test
-        run: go test -tags with_gvisor -count=1 ./...
+        run: go test -tags ${{ steps.layer.outputs.tags }} -count=1 ./...
