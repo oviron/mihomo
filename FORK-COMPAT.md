@@ -63,6 +63,27 @@ Fewer than four values mean Xray's defaults. Without the key nothing changes.
   and survives a restart for as long as the server keeps the flow. By default
   the ID is seeded per process. Use a different key on every installation.
 
+## Fixes from open upstream pull requests
+
+Picked with their authors, each commit names its pull request:
+
+- MetaCubeX/mihomo#3212: a closed gRPC (`gun`) conn cancels its stream, also
+  one still waiting for response headers (with a regression test).
+- MetaCubeX/mihomo#3269: `url-test` rebinds its pick to the provider's current
+  proxy after a provider refresh and fails over again.
+- MetaCubeX/mihomo#3313: a reload with `store-fake-ip: true` no longer empties
+  the cache file the running pool still uses.
+- MetaCubeX/mihomo#3271: a reload or provider update closes the old WireGuard
+  (and AmneziaWG) device when its replacement starts.
+- MetaCubeX/mihomo#3344: idle TProxy UDP local conns are released, so their
+  reader goroutines and descriptors no longer leak.
+- MetaCubeX/mihomo#3453: the HTTP inbound no longer reads the body of a
+  rejected request as the next request.
+- MetaCubeX/mihomo#3588: a group's dial failure after the failure window
+  expired starts a new window and counts as its first failure.
+- MetaCubeX/mihomo#3585: a runtime `dialer-proxy` cycle fails instead of
+  recursing.
+
 ## Tests
 
 `xraytest/` runs the outbounds against a real Xray-core binary. Without
