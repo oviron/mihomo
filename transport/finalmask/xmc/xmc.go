@@ -17,7 +17,8 @@
 // Unless it is configured, the client asks the server for its status first, as
 // the game does for its server list.
 //
-// The server needs the same password, profiles and channels.
+// The server needs the same password, profiles and channels. An account of a
+// third-party Yggdrasil API can take the place of password and profiles.
 package xmc
 
 import (
@@ -27,10 +28,12 @@ import (
 	"net"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/metacubex/mihomo/transport/finalmask/mask"
 
 	"github.com/gofrs/uuid/v5"
+	"github.com/metacubex/http"
 )
 
 func init() {
@@ -59,9 +62,8 @@ type Options struct {
 	// ProtocolVersion is the Minecraft version the server presents, 777 for
 	// 26.3; 0 asks the server.
 	ProtocolVersion int32 `mask:"protocol-version,omitempty"`
-	// Yggdrasil is the login through a third-party account server, which is
-	// not implemented.
-	Yggdrasil any `mask:"yggdrasil,omitempty"`
+	// Yggdrasil is an account that replaces Password and Profiles.
+	Yggdrasil *YggdrasilOptions `mask:"yggdrasil,omitempty"`
 }
 
 // PaddingOptions is one turn of the padding.
@@ -109,6 +111,11 @@ type Mask struct {
 	paddingField   []byte
 
 	version *version // nil to ask the server
+
+	account    *yggdrasil // nil for the login with the password
+	clientOnce sync.Once
+	client     *http.Client // for the API of the account
+	clientErr  error
 }
 
 const (
@@ -140,9 +147,6 @@ func New(settings map[string]any) (*Mask, error) {
 	if err := mask.Decode(settings, &options); err != nil {
 		return nil, err
 	}
-	if options.Yggdrasil != nil {
-		return nil, errors.New("yggdrasil login is not supported, use password and profiles")
-	}
 	m := &Mask{
 		password:       options.Password,
 		hostname:       options.Hostname,
@@ -150,10 +154,15 @@ func New(settings map[string]any) (*Mask, error) {
 		dataChannel:    options.DataChannel,
 		paddingChannel: options.PaddingChannel,
 	}
-	if len(options.Profiles) == 0 {
+	if options.Yggdrasil != nil {
+		account, err := newYggdrasil(options.Yggdrasil)
+		if err != nil {
+			return nil, fmt.Errorf("yggdrasil: %w", err)
+		}
+		m.account, m.password = account, "" // Xray-core ignores it as well
+	} else if len(options.Profiles) == 0 {
 		return nil, errors.New("profiles are required")
-	}
-	if m.password == "" {
+	} else if m.password == "" {
 		return nil, errors.New("empty password")
 	}
 	if len(m.password) > maxPasswordLength {
@@ -215,6 +224,9 @@ func New(settings map[string]any) (*Mask, error) {
 		}
 		m.version = &v
 	}
+	if m.account != nil {
+		return m, nil // the server has a random key
+	}
 	// Derived here and not for every connection: it takes a prime search.
 	if m.key, err = keyFor(m.password); err != nil {
 		return nil, fmt.Errorf("derive the server key: %w", err)
@@ -250,6 +262,12 @@ func (m *Mask) turns() []turn {
 // WrapConnTo returns a connection that logs in on its first Read or Write. The
 // server is asked for its version here, over a connection of its own.
 func (m *Mask) WrapConnTo(ctx context.Context, conn net.Conn, dialer mask.Dialer, address string) (net.Conn, error) {
+	if m.account != nil {
+		m.clientOnce.Do(func() { m.client, m.clientErr = newYggdrasilClient(dialer) })
+		if m.clientErr != nil {
+			return nil, fmt.Errorf("xmc: %w", m.clientErr)
+		}
+	}
 	if m.version != nil {
 		return m.wrap(conn, *m.version), nil
 	}
@@ -262,6 +280,9 @@ func (m *Mask) WrapConnTo(ctx context.Context, conn net.Conn, dialer mask.Dialer
 
 // WrapConn is WrapConnTo without the means to ask the server.
 func (m *Mask) WrapConn(conn net.Conn) (net.Conn, error) {
+	if m.account != nil {
+		return nil, errors.New("xmc: a yggdrasil account needs a dialer to reach its API")
+	}
 	if m.version != nil {
 		return m.wrap(conn, *m.version), nil
 	}
