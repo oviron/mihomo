@@ -19,7 +19,7 @@ type RealityOptions struct {
 	SupportX25519MLKEM768 bool `proxy:"support-x25519mlkem768,omitempty"`
 
 	// ClientVersion is the Xray-core version to report to the server, like
-	// "26.11.9". Servers with minClientVer refuse the default 1.8.2.
+	// "26.12.22". Servers with minClientVer refuse the default 1.8.2.
 	ClientVersion string `proxy:"client-version,omitempty"`
 }
 

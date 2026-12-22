@@ -1,7 +1,7 @@
 # The layer `compat`
 
 Branch `compat` is branch `utls` plus the fixes below: places where mihomo as a
-client disagreed with an Xray-core 26.11.9 server or got something wrong. The
+client disagreed with an Xray-core 26.12.22 server or got something wrong. The
 map of the layers, the versions and the move to a new upstream release are in
 [FORK.md](FORK.md). Everything here is checked against a real Xray-core
 binary, see [Tests](#tests).
@@ -41,7 +41,7 @@ Fewer than four values mean Xray's defaults. Without the key nothing changes.
   cookies.
 - HTTPUpgrade: `?ed=N` in the path of `v2ray-http-upgrade` turns on fast open
   instead of a WebSocket header the server does not read.
-- `reality-opts.client-version: 26.11.9` sets the client version sent to a
+- `reality-opts.client-version: 26.12.22` sets the client version sent to a
   REALITY server, which checks it with `minClientVer` and `maxClientVer`.
   Without the key the version is the one upstream sends.
 - `grpc-opts.authority` sets `:authority` apart from the SNI.
@@ -90,7 +90,7 @@ Picked with their authors, each commit names its pull request:
 `XRAY_BIN` the tests are skipped.
 
 ```sh
-docker create --name x ghcr.io/xtls/xray-core:26.11.9 && docker cp x:/usr/local/bin/xray /tmp/xraybin/xray && docker rm x
+docker create --name x ghcr.io/xtls/xray-core:26.12.22 && docker cp x:/usr/local/bin/xray /tmp/xraybin/xray && docker rm x
 docker run --rm -v "$PWD":/src -v /tmp/xraybin:/xray:ro -e XRAY_BIN=/xray/xray \
   -w /src -e GOFLAGS=-buildvcs=false \
   golang:1.26 go test -tags with_gvisor -count=1 ./xraytest/ ./transport/...
