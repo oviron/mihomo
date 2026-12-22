@@ -56,6 +56,10 @@ Fewer than four values mean Xray's defaults. Without the key nothing changes.
 - WebSocket and HTTPUpgrade over TLS with a Chrome fingerprint leave out ALPS:
   Chrome sends that extension only next to `h2`, and these offer `http/1.1`
   alone. The JA4 of such a connection changes with it.
+- The `User-Agent` and `Sec-CH-UA` of XHTTP name a current Chrome, Edge or
+  Firefox: the browsers release every two weeks since September 2026, and the
+  old count was some ten versions behind by December. The `User-Agent` of Edge
+  has the space it lacked.
 - A connection with a `client-fingerprint` sends full-size TLS records from
   the start, as browsers do, REALITY included. The small records Go begins a
   connection with gave it away.
