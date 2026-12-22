@@ -179,17 +179,19 @@ func HandleSocks4(conn net.Conn, tunnel C.Tunnel, store auth.AuthStore, addition
 
 func HandleSocks5(conn net.Conn, tunnel C.Tunnel, store auth.AuthStore, additions ...inbound.Addition) {
 	authenticator := store.Authenticator()
-	target, command, user, err := socks5.ServerHandshake(conn, authenticator)
+	removeAssociation := func() {}
+	defer func() { removeAssociation() }()
+	target, command, user, err := socks5.ServerHandshakeAssociate(conn, authenticator, func(user string) {
+		if key, ok := newAssociationKey(conn.RemoteAddr(), conn.LocalAddr()); ok {
+			removeAssociation = addAssociation(key, user)
+		}
+	})
 	if err != nil {
 		conn.Close()
 		return
 	}
 	if command == socks5.CmdUDPAssociate {
 		defer conn.Close()
-		if peer, ok := addrOf(conn.RemoteAddr()); ok {
-			addAssociation(peer, user)
-			defer removeAssociation(peer)
-		}
 		io.Copy(io.Discard, conn)
 		return
 	}
