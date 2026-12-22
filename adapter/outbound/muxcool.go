@@ -158,6 +158,12 @@ func NewMuxCool(option MuxCoolOption, proxy ProxyAdapter) (ProxyAdapter, error) 
 			DstPort: muxcool.DestinationPort,
 		})
 	}
+	if MuxCoolRequired(proxy) {
+		if err := m.initXDrive(option, dial); err != nil {
+			return nil, err
+		}
+		return m, nil
+	}
 	client := func(concurrency, maxReuseTimes int) *muxcool.Client {
 		if concurrency == 0 {
 			concurrency = muxcool.DefaultConcurrency

@@ -259,14 +259,15 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
 		}
 	}
 
-	if muxMapping, muxExist := mapping["mux"].(map[string]any); muxExist {
+	muxRequired := outbound.MuxCoolRequired(proxy)
+	if muxMapping, muxExist := mapping["mux"].(map[string]any); muxExist || muxRequired {
 		muxOption := &outbound.MuxCoolOption{}
 		err = decoder.Decode(muxMapping, muxOption)
 		if err != nil {
 			_ = proxy.Close()
 			return nil, err
 		}
-		if muxOption.Enabled {
+		if muxOption.Enabled || muxRequired {
 			if _, isSingMux := proxy.(*outbound.SingMux); isSingMux {
 				_ = proxy.Close()
 				return nil, fmt.Errorf("mux and smux cannot be used together")
