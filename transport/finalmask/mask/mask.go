@@ -28,6 +28,15 @@ type TCPMask interface {
 	WrapConn(conn net.Conn) (net.Conn, error)
 }
 
+// TCPServerMask is a TCP mask that needs to know which server the connection
+// goes to, or a second connection to it. WrapConnTo is called instead of
+// WrapConn. dialer opens connections without the masks, address is what the
+// outbound dialed.
+type TCPServerMask interface {
+	TCPMask
+	WrapConnTo(ctx context.Context, conn net.Conn, dialer Dialer, address string) (net.Conn, error)
+}
+
 // UDPMask wraps the UDP socket that talks to the server. dest is the server
 // address, it is invalid when the caller did not name one.
 type UDPMask interface {
