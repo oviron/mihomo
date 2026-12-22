@@ -1,7 +1,7 @@
 # The layer `full`
 
-Branch `full` is branch `compat` plus one commit: the client side of what an
-Xray-core 26.11.9 server offers and upstream mihomo can't connect to.
+Branch `full` is branch `compat` plus the client side of what an
+Xray-core 26.12.22 server offers and upstream mihomo can't connect to.
 Protocols (Mux.Cool, standard MASQUE, the VLESS reverse proxy), transports
 (XHTTP, mKCP and the hysteria transport under more protocols, XDrive, a
 transport under any protocol) and the finalmask masks. The map of the layers,
@@ -23,7 +23,7 @@ of an extended CONNECT; `http2legacy` keeps the client of x/net that sends it.
 Without the tag MASQUE over HTTP/2 (`network: h2`) fails with an error that
 names the tag; MASQUE over HTTP/3 is not affected.
 
-mihomo as a client of an Xray-core v26.11.9 server. Everything below is turned
+mihomo as a client of an Xray-core v26.12.22 server. Everything below is turned
 on by a key; without the new keys the fork behaves like upstream, with the
 exceptions listed in [What changed without a key](#what-changed-without-a-key).
 Keys are the kebab-case form of the names Xray-core uses in JSON.
@@ -32,7 +32,7 @@ Keys are the kebab-case form of the names Xray-core uses in JSON.
 |---|---|---|
 | `testseed` | vless | `settings.testseed` of the VLESS outbound |
 | `reverse: {tag}` | vless | `settings.reverse.tag` of the VLESS outbound |
-| `mux: {enabled, concurrency, xudp-concurrency, xudp-proxy-udp443}` | vless, vmess, trojan, ss, socks5, http | `mux: {enabled, concurrency, xudpConcurrency, xudpProxyUDP443}` of the outbound |
+| `mux: {enabled, concurrency, xudp-concurrency, max-reuse-times, xudp-max-reuse-times, xudp-proxy-udp443}` | vless, vmess | `settings.multiplex: {maxInnerConns, xudpMaxInnerConns, maxReuseTimes, xudpMaxReuseTimes, xudpProxyUDP443}` of the VLESS and VMess outbounds |
 | `MIHOMO_XUDP_BASEKEY` (environment) | process | `XRAY_XUDP_BASEKEY` |
 | `user`, `pass`, `host`, `path`, `headers` without `private-key` | masque | `masqueSettings.{user, pass, host, path, headers}` |
 | `network: h2` | masque | `masqueSettings` over TLS with ALPN `h2` |
@@ -88,8 +88,8 @@ writer is upstream's, and differs from Xray-core in two ways:
 With the key the writer follows Xray-core: a block shorter than `testseed[0]`
 bytes that belongs to a TLS handshake is padded to
 `testseed[2]`..`testseed[2]+testseed[1]` bytes, any other block gets
-0..`testseed[3]` bytes, and the padding phase ends only when the written data
-consists of whole TLS records. `[900, 500, 900, 256]` are Xray's defaults, and
+0..`testseed[3]` bytes, and the padding phase ends on the boundary of a TLS
+record, wherever the writes cut the records. `[900, 500, 900, 256]` are Xray's defaults, and
 what fewer than four values mean; raise the first and the third value above
 the ClientHello size to hide it completely.
 
@@ -116,21 +116,26 @@ same GlobalID as a reconnect of the first one.
     enabled: true
     concurrency: 0            # sessions per connection; 0 = 128
     xudp-concurrency: 0       # > 0: UDP gets connections of its own; < 0: UDP is not multiplexed
+    max-reuse-times: 0        # sessions over the life of a connection; 0 = 1024
+    xudp-max-reuse-times: 0   # the same for the connections of UDP
     xudp-proxy-udp443: reject # reject | allow | skip
 ```
 
-Mux.Cool is the multiplexing every Xray inbound accepts: many TCP streams and
-UDP associations travel in one connection to the server, addressed to
-`v1.mux.cool`. The server needs no setting for it. `mux` works on `vless`,
-`vmess`, `trojan`, `ss`, `socks5` and `http` proxies, over any transport and
+Mux.Cool is the multiplexing the VLESS and VMess inbounds of Xray accept: many
+TCP streams and UDP associations travel in one connection to the server, which
+asks for it with a command of the proxy protocol. The server needs no setting
+for it. `mux` works on `vless` and `vmess` proxies, over any transport and
 over `finalmask`, and is not compatible with `smux` (sing-mux), which an Xray
-server does not speak.
+server does not speak. Up to v26.11.9 every inbound of Xray-core took it and
+knew it by the name `v1.mux.cool`; v26.12.22 dropped both, so `mux` on
+`trojan`, `ss`, `socks5` and `http` is a config error now.
 
 - `concurrency`: how many sessions share one connection before the next one
-  is opened. Xray-core v26.11.9 turns every value from 0 to 128 into 128; here
-  0 means 128 and a smaller positive value is honoured. A negative value
-  leaves TCP alone. A connection is retired after 1024 sessions and closed
-  after 16–32 seconds without one, as in Xray.
+  is opened; 0 means 128, and a negative value leaves TCP alone. Xray's
+  `maxInnerConns` has no default: 0 turns the multiplexing off there.
+- `max-reuse-times`: a connection takes no new sessions after this many, 1024
+  by default, and is closed after 16–32 seconds without one, as in Xray.
+  `xudp-max-reuse-times` is the same for the connections UDP has of its own.
 - `xudp-concurrency`: 0 puts UDP on the same connections as TCP, a positive
   value gives UDP its own connections with that many sessions each, a negative
   value leaves UDP to the proxy's own transport (XUDP for VLESS and VMess).
@@ -141,13 +146,12 @@ server does not speak.
 UDP sessions carry the XUDP GlobalID, so they are full cone and survive a
 reconnect like plain XUDP.
 
-Two cases where an Xray server takes no TCP in Mux.Cool and `mux` leaves TCP
-alone:
+Two cases where `mux` leaves TCP alone:
 
-- `flow: xtls-rprx-vision`: TCP stays on Vision and UDP on XUDP, `mux` changes
-  nothing but the UDP/443 rule;
-- XHTTP (`network: xhttp`, also in `stream-settings`): an XHTTP inbound takes
-  only UDP sessions, as XHTTP multiplexes the streams itself. TCP goes over
+- `flow: xtls-rprx-vision`: the server takes no TCP in Mux.Cool from such an
+  account. TCP stays on Vision and UDP on XUDP, `mux` changes nothing but the
+  UDP/443 rule;
+- XHTTP (`network: xhttp`) multiplexes the streams itself. TCP goes over
   XHTTP as without `mux`, UDP is multiplexed.
 
 Mux.Cool has no flow control. A session that is not read holds back the other
@@ -261,7 +265,7 @@ Only the TCP side goes over the transport, as on the server: such a proxy is
 set up without `udp`. The security belongs in the block, not in the `tls`
 option of the SOCKS and HTTP proxies, which would be a second TLS inside.
 SOCKS over a UDP based transport (kcp, XHTTP over HTTP/3) crashes Xray-core
-v26.11.9 itself.
+v26.12.22 itself.
 
 ### XHTTP
 
@@ -331,7 +335,7 @@ MinIO; not against AWS S3 or Cloudflare R2.
   server that has `mldsa65Seed`; the value is the "Verify" key `xray mldsa65`
   prints. It needs a build with Go 1.27, which the release workflow uses; in a
   build with an older Go the key is a config error.
-- `reality-opts.client-version: 26.11.9` sets the client version sent to a
+- `reality-opts.client-version: 26.12.22` sets the client version sent to a
   REALITY server that has `minClientVer` or `maxClientVer`. The default stays
   upstream's 1.8.2.
 - `fingerprint` and `name-cert-verify` take comma separated lists, for a
@@ -546,11 +550,11 @@ Found while testing against v26.11.9, for whoever configures the server:
   the client makes anew for every datagram, most of what the server sends is
   dropped as soon as datagrams overlap, since each end keeps only the last
   value. This is how the mask is defined; use it for values that stay.
-- Mux.Cool: an inbound with `flow: xtls-rprx-vision` accounts, or on the XHTTP
-  or MASQUE transport, takes only UDP sessions and drops the whole connection
-  on a TCP one. The server does not pass a half-close on.
+- Mux.Cool: an inbound with `flow: xtls-rprx-vision` accounts takes only UDP
+  sessions from them and drops the whole connection on a TCP one. The server
+  does not pass a half-close on.
 - `freedom` blocks private and loopback targets for traffic from a proxy
-  inbound unless it has `finalRules: [{action: allow}]`.
+  inbound unless it has `firewall: [{action: allow}]` (`finalRules` before v26.12.22).
 - A SOCKS inbound on a UDP based transport (kcp, XHTTP over HTTP/3) panics on
   the first connection.
 - XHTTP `stream-up` and `stream-one` over HTTP/1.1 break on the server.
@@ -565,7 +569,7 @@ skipped, without `MINIO_BIN` or `UNBOUND_BIN` (`apt-get install unbound`,
 `/usr/sbin/unbound`) those two checks are.
 
 ```sh
-docker create --name x ghcr.io/xtls/xray-core:26.11.9 && docker cp x:/usr/local/bin/xray /tmp/xraybin/xray && docker rm x
+docker create --name x ghcr.io/xtls/xray-core:26.12.22 && docker cp x:/usr/local/bin/xray /tmp/xraybin/xray && docker rm x
 docker create --name m cgr.dev/chainguard/minio && docker cp m:/usr/bin/minio /tmp/xraybin/minio && docker rm m
 docker run --rm -v "$PWD":/src -v /tmp/xraybin:/xray:ro -e XRAY_BIN=/xray/xray -e MINIO_BIN=/xray/minio \
   --sysctl net.ipv4.ping_group_range="0 2147483647" -w /src -e GOFLAGS=-buildvcs=false \

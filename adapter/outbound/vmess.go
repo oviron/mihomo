@@ -339,6 +339,18 @@ func (v *Vmess) streamConnContext(ctx context.Context, c net.Conn, metadata *C.M
 					M.SocksaddrFromNet(metadata.UDPAddr()))
 			}
 		}
+	} else if isMuxCoolCarrier(metadata) {
+		// The client has no call for a bare connection of the mux command, but
+		// XUDP is a layer on top of one, which writes nothing by itself.
+		var xudp net.Conn
+		if useEarly {
+			xudp = v.client.DialEarlyXUDPPacketConn(c, [8]byte{}, M.Socksaddr{})
+		} else {
+			xudp, err = v.client.DialXUDPPacketConn(c, [8]byte{}, M.Socksaddr{})
+		}
+		if err == nil {
+			conn = xudp.(*vmess.XUDPConn).Conn
+		}
 	} else {
 		if useEarly {
 			conn = v.client.DialEarlyConn(c,

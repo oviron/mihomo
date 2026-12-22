@@ -8,13 +8,14 @@ import (
 	M "github.com/metacubex/sing/common/metadata"
 )
 
-// DefaultConcurrency is the number of sessions Xray-core v26.11.9 puts on one
-// carrier: it raises every "concurrency" from 0 to 128 to 128.
+// DefaultConcurrency is the number of sessions on one carrier when the option
+// does not say; Xray-core has no default and leaves the multiplexing off.
 const DefaultConcurrency = 128
 
-// xrayMaxSessions is how many sessions Xray-core opens on a carrier over its
-// life before it lets the carrier drain.
-const xrayMaxSessions = 1024
+// DefaultMaxSessions is how many sessions Xray-core opens on a carrier over
+// its life before it lets the carrier drain, unless "maxReuseTimes" says
+// otherwise.
+const DefaultMaxSessions = 1024
 
 // DialFunc opens a carrier connection: a stream to Destination through the
 // proxy the sessions are multiplexed over.
@@ -38,9 +39,14 @@ func NewClient(dial DialFunc, concurrency int) *Client {
 	if concurrency <= 0 {
 		concurrency = DefaultConcurrency
 	}
+	return NewClientWithLimits(dial, Limits{MaxConcurrency: concurrency, MaxSessions: DefaultMaxSessions})
+}
+
+// NewClientWithLimits creates a client whose carriers have the given limits.
+func NewClientWithLimits(dial DialFunc, limits Limits) *Client {
 	return &Client{
 		dial:    dial,
-		limits:  Limits{MaxConcurrency: concurrency, MaxSessions: xrayMaxSessions},
+		limits:  limits,
 		dialing: make(chan struct{}, 1),
 	}
 }
