@@ -21,8 +21,8 @@ func (p *QuicParams) HysteriaReceiveBPS() uint64 {
 // hysteria transport once the server has accepted the auth and told the rate
 // it can receive at, as Xray-core does:
 //
-//	""/brutal     Brutal at the lower of brutal-up and the server's rate when
-//	              both are known, BBR otherwise
+//	""/brutal     Brutal at brutal-up, or at the server's rate when it names a
+//	              lower one; BBR without brutal-up
 //	bbr           BBR
 //	reno          New Reno
 //	force-brutal  Brutal at brutal-up whatever the server says
@@ -39,9 +39,9 @@ func (p *QuicParams) ApplyHysteriaStream(conn *quic.Conn, serverReceiveBPS uint6
 	case CongestionForceBrutal:
 		conn.SetCongestionControl(hyCC.NewBrutalSender(p.BrutalUp, false, log.SingLogger))
 	case CongestionDefault, CongestionBrutal:
-		if p.BrutalUpSet && p.BrutalUp > 0 && serverReceiveBPS > 0 {
+		if p.BrutalUpSet && p.BrutalUp > 0 {
 			rate := p.BrutalUp
-			if serverReceiveBPS < rate {
+			if serverReceiveBPS > 0 && serverReceiveBPS < rate { // 0: the server sets no limit
 				rate = serverReceiveBPS
 			}
 			conn.SetCongestionControl(hyCC.NewBrutalSender(rate, false, log.SingLogger))
