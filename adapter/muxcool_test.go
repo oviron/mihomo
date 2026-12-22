@@ -43,6 +43,13 @@ func TestParseProxyMuxCool(t *testing.T) {
 	// Mux.Cool is a protocol of the server; a proxy without one cannot take it
 	_, err = ParseProxy(map[string]any{"name": "direct", "type": "direct", "mux": mux})
 	require.ErrorContains(t, err, "mux is not supported")
+
+	// Xray-core takes it on VLESS and VMess only
+	_, err = ParseProxy(map[string]any{"name": "trojan", "type": "trojan", "server": "127.0.0.1", "port": 443, "password": "p", "mux": mux})
+	require.ErrorContains(t, err, "mux is not supported")
+
+	_, err = ParseProxy(vless(map[string]any{"mux": map[string]any{"enabled": true, "max-reuse-times": -1}}))
+	require.ErrorContains(t, err, "max-reuse-times")
 }
 
 func TestParseProxyVlessReverse(t *testing.T) {

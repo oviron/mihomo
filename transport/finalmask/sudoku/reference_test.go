@@ -9,7 +9,7 @@ import (
 	"sort"
 )
 
-// The reference is the codec the way Xray-core v26.11.9 writes it
+// The reference is the codec the way Xray-core v26.12.22 writes it
 // (transport/internet/finalmask/sudoku: table.go, codec.go,
 // conn_tcp_packed.go), kept close to that source: tables as maps from four
 // sorted hint bytes to a byte, layouts as functions. It includes the halves

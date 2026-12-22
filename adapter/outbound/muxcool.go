@@ -18,21 +18,25 @@ import (
 // of an Xray-core outbound.
 type MuxCoolOption struct {
 	Enabled bool `proxy:"enabled,omitempty"`
-	// Concurrency is the number of sessions on one connection. 0 means 128,
-	// which is what Xray-core v26.11.9 makes of every value up to 128; a
-	// negative value leaves TCP alone.
+	// Concurrency is the number of sessions on one connection, "maxInnerConns"
+	// of Xray-core. 0 means 128; a negative value leaves TCP alone.
 	Concurrency int `proxy:"concurrency,omitempty"`
 	// XudpConcurrency above 0 gives UDP connections of its own with that many
 	// sessions each, 0 lets UDP share the connections of TCP, a negative
 	// value leaves UDP to the proxy.
 	XudpConcurrency int `proxy:"xudp-concurrency,omitempty"`
+	// MaxReuseTimes is the number of sessions a connection carries over its
+	// life, 0 for the 1024 of Xray-core.
+	MaxReuseTimes int `proxy:"max-reuse-times,omitempty"`
+	// XudpMaxReuseTimes is MaxReuseTimes of the connections UDP has of its own.
+	XudpMaxReuseTimes int `proxy:"xudp-max-reuse-times,omitempty"`
 	// XudpProxyUDP443 is what happens to UDP port 443 (QUIC): "reject" (the
 	// default), "allow", or "skip", which leaves it to the proxy.
 	XudpProxyUDP443 string `proxy:"xudp-proxy-udp443,omitempty"`
 }
 
 // MuxCool multiplexes the connections of a proxy with Mux.Cool, the protocol
-// an Xray-core server speaks on every proxy inbound.
+// an Xray-core server speaks on its VLESS and VMess inbounds.
 type MuxCool struct {
 	ProxyAdapter
 	tcp    *muxcool.Client // nil: TCP is not multiplexed
@@ -125,11 +129,13 @@ func NewMuxCool(option MuxCoolOption, proxy ProxyAdapter) (ProxyAdapter, error) 
 	default:
 		return nil, fmt.Errorf("mux: unknown xudp-proxy-udp443: %s", option.XudpProxyUDP443)
 	}
+	if option.MaxReuseTimes < 0 || option.XudpMaxReuseTimes < 0 {
+		return nil, errors.New("mux: max-reuse-times and xudp-max-reuse-times must not be negative")
+	}
 	switch proxy.Type() {
-	case C.Vless, C.Vmess, C.Trojan, C.Shadowsocks, C.Socks5, C.Http:
-		// what Xray-core has an inbound for; all its inbounds take Mux.Cool
-	default:
-		return nil, fmt.Errorf("mux is not supported by %s", proxy.Type())
+	case C.Vless, C.Vmess:
+	default: // the other inbounds of Xray-core lost Mux.Cool in v26.12.22
+		return nil, fmt.Errorf("mux is not supported by %s, an Xray-core server takes it on vless and vmess", proxy.Type())
 	}
 	m := &MuxCool{ProxyAdapter: proxy, udp443: option.XudpProxyUDP443}
 
@@ -139,56 +145,57 @@ func NewMuxCool(option MuxCoolOption, proxy ProxyAdapter) (ProxyAdapter, error) 
 	if vless, ok := proxy.(*Vless); ok && vless.option.Flow != "" {
 		return m, nil
 	}
-	// An inbound on XHTTP takes UDP sessions only, XHTTP has a multiplexing
-	// of its own for the rest (Xray-core, app/proxyman/inbound/inbound.go).
+	// XHTTP multiplexes the streams itself: a second multiplexing under it
+	// would only make them wait for each other. UDP still shares connections.
 	tcp := !muxCoolOverXHTTP(proxy)
 
 	dial := func(ctx context.Context) (net.Conn, error) {
+		// C.INNER tells this dial from a connection of a user to the same name.
 		return proxy.DialContext(ctx, &C.Metadata{
 			NetWork: C.TCP,
+			Type:    C.INNER,
 			Host:    muxcool.Destination,
 			DstPort: muxcool.DestinationPort,
 		})
 	}
+	client := func(concurrency, maxReuseTimes int) *muxcool.Client {
+		if concurrency == 0 {
+			concurrency = muxcool.DefaultConcurrency
+		}
+		if maxReuseTimes == 0 {
+			maxReuseTimes = muxcool.DefaultMaxSessions
+		}
+		return muxcool.NewClientWithLimits(dial, muxcool.Limits{MaxConcurrency: concurrency, MaxSessions: maxReuseTimes})
+	}
 	if option.Concurrency >= 0 && tcp {
-		m.tcp = muxcool.NewClient(dial, option.Concurrency)
+		m.tcp = client(option.Concurrency, option.MaxReuseTimes)
 	}
 	switch {
 	case option.XudpConcurrency > 0:
-		m.udp = muxcool.NewClient(dial, option.XudpConcurrency)
+		m.udp = client(option.XudpConcurrency, option.XudpMaxReuseTimes)
 	case option.XudpConcurrency == 0 && m.tcp != nil:
 		m.udp, m.shared = m.tcp, true
 	case option.XudpConcurrency == 0 && option.Concurrency >= 0: // TCP has no connections to share
-		m.udp = muxcool.NewClient(dial, option.Concurrency)
+		m.udp = client(option.Concurrency, option.MaxReuseTimes)
 	}
 	return m, nil
 }
 
+// isMuxCoolCarrier reports whether a dial is for a Mux.Cool connection, which
+// VLESS and VMess ask for with a command of their own: since v26.12.22 an
+// Xray-core server takes the name alone for a destination.
+func isMuxCoolCarrier(metadata *C.Metadata) bool {
+	return metadata.Type == C.INNER && metadata.Host == muxcool.Destination
+}
+
 // muxCoolOverXHTTP reports whether the proxy reaches its server over XHTTP:
-// with a transport of its own, or with the one of stream-settings, which
-// carries every TCP connection the proxy makes.
+// with a transport of its own; VLESS and VMess take no stream-settings.
 func muxCoolOverXHTTP(proxy ProxyAdapter) bool {
-	var network string
-	var basic *BasicOption
 	switch p := proxy.(type) {
 	case *Vless:
-		network, basic = p.option.Network, &p.option.BasicOption
+		return p.option.Network == "xhttp"
 	case *Vmess:
-		network, basic = p.option.Network, &p.option.BasicOption
-	case *Trojan:
-		network, basic = p.option.Network, &p.option.BasicOption
-	case *ShadowSocks:
-		basic = &p.option.BasicOption
-	case *Socks5:
-		basic = &p.option.BasicOption
-	case *Http:
-		basic = &p.option.BasicOption
+		return p.option.Network == "xhttp"
 	}
-	switch network {
-	case "xhttp":
-		return true
-	case "kcp", "hysteria": // over UDP, past stream-settings
-		return false
-	}
-	return basic != nil && basic.StreamSettings != nil && basic.StreamSettings.Network == "xhttp"
+	return false
 }

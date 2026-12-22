@@ -119,7 +119,7 @@ func TestTransportMatrixStreamSettings(t *testing.T) {
 			}
 			if protocol.name == "socks" && (strings.HasPrefix(tr.name, "kcp") || tr.name == "xhttp-h3") {
 				// proxy/socks/server.go:112 takes the peer address for a TCP one
-				c.gap = "not a client gap: the socks inbound of Xray-core 26.11.9 panics on a transport over UDP"
+				c.gap = "not a client gap: the socks inbound of Xray-core 26.12.22 panics on a transport over UDP"
 				c.serverLog = "interface conversion: net.Addr is *net.UDPAddr, not *net.TCPAddr"
 			}
 			cases = append(cases, c)

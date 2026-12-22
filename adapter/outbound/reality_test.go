@@ -17,11 +17,11 @@ func TestRealityOptions(t *testing.T) {
 	require.Nil(t, config.ClientVersion)
 	require.Nil(t, config.Mldsa65Verify)
 
-	config, err = RealityOptions{PublicKey: publicKey, ClientVersion: "26.11.9"}.Parse()
+	config, err = RealityOptions{PublicKey: publicKey, ClientVersion: "26.12.22"}.Parse()
 	require.NoError(t, err)
-	require.Equal(t, [3]byte{26, 11, 9}, *config.ClientVersion)
+	require.Equal(t, [3]byte{26, 12, 22}, *config.ClientVersion)
 
-	for _, version := range []string{"26.11", "26.11.9.1", "26.11.x", "256.0.0"} {
+	for _, version := range []string{"26.11", "26.12.22.1", "26.11.x", "256.0.0"} {
 		_, err = RealityOptions{PublicKey: publicKey, ClientVersion: version}.Parse()
 		require.Error(t, err, version)
 	}

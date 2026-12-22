@@ -325,6 +325,7 @@ func (v *Vless) streamConnContext(ctx context.Context, c net.Conn, metadata *C.M
 		conn, err = v.client.StreamConn(c, parseVlessAddr(metadata, v.option.XUDP))
 	} else {
 		dst := parseVlessAddr(metadata, false)
+		dst.Mux = isMuxCoolCarrier(metadata)
 		dst.Reverse = v.option.Reverse != nil && metadata.Type == C.INNER && metadata.Host == vless.ReverseDestination
 		conn, err = v.client.StreamConn(c, dst)
 	}

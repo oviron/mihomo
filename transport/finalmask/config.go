@@ -1,5 +1,5 @@
 // Package finalmask is the client side of Xray-core's finalmask
-// (streamSettings.finalmask, Xray-core v26.11.9): masks applied to the TCP
+// (streamSettings.finalmask, Xray-core v26.12.22): masks applied to the TCP
 // connection or the UDP socket an outbound opens to its server, below TLS and
 // below any UDP based transport.
 //
