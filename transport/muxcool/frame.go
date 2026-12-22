@@ -1,5 +1,5 @@
 // Package muxcool implements Mux.Cool, the connection multiplexing protocol of
-// Xray-core and V2Ray, as described by Xray-core v26.11.9 (common/mux).
+// Xray-core and V2Ray, as described by Xray-core v26.12.22 (proxy/vless/multiplex).
 //
 // One carrier connection, opened to the destination "v1.mux.cool", carries
 // many sessions. A session is a TCP stream or a UDP association; frames of a

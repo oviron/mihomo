@@ -2,7 +2,7 @@
 // chain is built from, the registry and the helpers for decoding settings.
 //
 // Finalmask is the Xray-core feature of the same name
-// (streamSettings.finalmask, Xray-core v26.11.9): a list of masks that change
+// (streamSettings.finalmask, Xray-core v26.12.22): a list of masks that change
 // how the connection to the server looks on the wire. This package and its
 // siblings implement the client side only.
 package mask

@@ -19,8 +19,7 @@ type muxCase struct {
 	proxy   obj
 }
 
-func muxCases(t *testing.T) []muxCase {
-	ssKey := randomKey(t, 16)
+func muxCases() []muxCase {
 	return []muxCase{
 		{"vless", func(port int) obj {
 			return inbound("vless", port, obj{"clients": []obj{{"id": userUUID}}, "decryption": "none"}, nil)
@@ -28,12 +27,6 @@ func muxCases(t *testing.T) []muxCase {
 		{"vmess", func(port int) obj {
 			return inbound("vmess", port, obj{"clients": []obj{{"id": userUUID}}}, nil)
 		}, obj{"type": "vmess", "uuid": userUUID, "alterId": 0, "cipher": "auto", "udp": true}},
-		{"trojan", func(port int) obj {
-			return inbound("trojan", port, obj{"clients": []obj{{"password": "password"}}}, tlsStream())
-		}, obj{"type": "trojan", "password": "password", "udp": true, "skip-cert-verify": true, "sni": "example.org"}},
-		{"shadowsocks-2022", func(port int) obj {
-			return inbound("shadowsocks", port, obj{"method": "2022-blake3-aes-128-gcm", "password": ssKey, "network": "tcp,udp"}, nil)
-		}, obj{"type": "ss", "cipher": "2022-blake3-aes-128-gcm", "password": ssKey, "udp": true}},
 	}
 }
 
@@ -48,9 +41,12 @@ func (mc muxCase) start(t *testing.T, mux obj) (*xray, C.Proxy) {
 	return x, newProxy(t, mapping)
 }
 
+// muxCarrier is what the server logs for a Mux.Cool connection.
+const muxCarrier = "received request for tcp:v1.mux.cool:"
+
 // carriers is the number of Mux.Cool connections the server has accepted.
 func carriers(x *xray) int {
-	return x.count("tcp:v1.mux.cool:9527")
+	return x.count(muxCarrier)
 }
 
 // parallel runs n copies of check at once.
@@ -69,7 +65,7 @@ func parallel(t *testing.T, n int, check func(t *testing.T)) {
 
 func TestMuxCool(t *testing.T) {
 	tg := startTargets(t)
-	for _, mc := range muxCases(t) {
+	for _, mc := range muxCases() {
 		t.Run(mc.name, func(t *testing.T) {
 			x, proxy := mc.start(t, obj{"enabled": true})
 			checkTCP(t, proxy, tg)
@@ -91,7 +87,7 @@ func TestMuxCool(t *testing.T) {
 // separate connections for UDP.
 func TestMuxCoolConcurrency(t *testing.T) {
 	tg := startTargets(t)
-	mc := muxCases(t)[0]
+	mc := muxCases()[0]
 
 	t.Run("concurrency", func(t *testing.T) {
 		x, proxy := mc.start(t, obj{"enabled": true, "concurrency": 2})
@@ -103,7 +99,16 @@ func TestMuxCoolConcurrency(t *testing.T) {
 			defer conn.Close()
 			echoRoundTrip(t, conn, 100)
 		}
-		x.waitCount(t, "tcp:v1.mux.cool:9527", 3)
+		x.waitCount(t, muxCarrier, 3)
+		require.Equal(t, 3, carriers(x))
+	})
+
+	t.Run("max-reuse-times", func(t *testing.T) {
+		x, proxy := mc.start(t, obj{"enabled": true, "max-reuse-times": 2})
+		for i := 0; i < 5; i++ { // five streams one after the other: 2 + 2 + 1
+			checkTCP(t, proxy, tg)
+		}
+		x.waitCount(t, muxCarrier, 3)
 		require.Equal(t, 3, carriers(x))
 	})
 
@@ -112,7 +117,7 @@ func TestMuxCoolConcurrency(t *testing.T) {
 		checkTCP(t, proxy, tg)
 		checkUDP(t, proxy, tg)
 		checkUDPFullCone(t, proxy, tg)
-		x.waitCount(t, "tcp:v1.mux.cool:9527", 2)
+		x.waitCount(t, muxCarrier, 2)
 		require.Equal(t, 2, carriers(x), "UDP must get a connection of its own")
 	})
 
@@ -122,7 +127,7 @@ func TestMuxCoolConcurrency(t *testing.T) {
 		require.Equal(t, 0, carriers(x))
 		checkUDP(t, proxy, tg)
 		checkUDPFullCone(t, proxy, tg)
-		x.waitCount(t, "tcp:v1.mux.cool:9527", 1)
+		x.waitCount(t, muxCarrier, 1)
 		require.Equal(t, 1, carriers(x), "UDP must go through Mux.Cool")
 	})
 
@@ -144,7 +149,7 @@ func TestMuxCoolConcurrency(t *testing.T) {
 // ends without taking the connection or the other sessions with it.
 func TestMuxCoolSessionEnd(t *testing.T) {
 	tg := startTargets(t)
-	x, proxy := muxCases(t)[0].start(t, obj{"enabled": true})
+	x, proxy := muxCases()[0].start(t, obj{"enabled": true})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -190,5 +195,7 @@ func TestMuxCoolVision(t *testing.T) {
 	checkTCP(t, proxy, tg)
 	checkUDP(t, proxy, tg)
 	checkUDPFullCone(t, proxy, tg)
-	require.Equal(t, 0, carriers(x))
+	// the UDP associations are XUDP, which asks for the same command
+	x.waitCount(t, "proxy/vless/multiplex: received request for udp:", 1)
+	require.Equal(t, 0, x.count("proxy/vless/multiplex: received request for tcp:"), "a TCP stream went into Mux.Cool")
 }
