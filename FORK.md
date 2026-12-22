@@ -7,7 +7,7 @@ before it and adds one thing:
 | Branch | Adds | Described in | Size |
 |---|---|---|---|
 | `utls` | on upstream: the TLS fingerprints of [oviron/utls](https://github.com/oviron/utls) | this file | a `replace` and one name |
-| `compat` | on `utls`: fixes where mihomo as a client disagreed with an Xray-core 26.11.9 server | `FORK-COMPAT.md` | about 460 lines |
+| `compat` | on `utls`: fixes where mihomo as a client disagreed with an Xray-core 26.12.22 server | `FORK-COMPAT.md` | about 460 lines |
 | `full` | on `compat`: the client side of everything else such a server offers (finalmask, Mux.Cool, MASQUE, XDrive, reverse and more) | `FORK-FULL.md` | about 17 thousand lines |
 
 `compat` is the default branch and the one in daily use. `full` is for a
@@ -57,7 +57,7 @@ REALITY, mihomo strips that key share unless the proxy sets
 
 `chrome155` is the one name the fork adds: Chrome 155 on macOS as
 refraction-networking/utls captured it, the default fingerprint of Xray-core
-v26.11.9. Its BoringSSL GREASE ECH payload length varies per connection like the
+v26.12.22. Its BoringSSL GREASE ECH payload length varies per connection like the
 browser's. `chrome` stays Chrome 133.
 
 The utls key share fix also changes one thing for the unchanged ClientHellos:

@@ -2,7 +2,7 @@
 
 # oviron/mihomo
 
-**Temporary layered patchset on top of [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) for current TLS fingerprints and Xray-core 26.11.9 interoperability.**
+**Temporary layered patchset on top of [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) for current TLS fingerprints and Xray-core 26.12.22 interoperability.**
 
 **English** · [Русский](README.ru.md)
 
@@ -24,7 +24,7 @@
 
 > [!IMPORTANT]
 > **This is a temporary bridge fork, not a permanent replacement for upstream.**
-> It exists solely while [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) lags behind on specific features needed against current `Xray-core 26.11.9` servers and modern browser TLS ClientHellos. Every layer is cleanly rebased onto new upstream release tags, and individual patches are **dropped as soon as upstream merges equivalents**.
+> It exists solely while [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) lags behind on specific features needed against current `Xray-core 26.12.22` servers and modern browser TLS ClientHellos. Every layer is cleanly rebased onto new upstream release tags, and individual patches are **dropped as soon as upstream merges equivalents**.
 
 ---
 
@@ -35,7 +35,7 @@ Each branch sits directly on top of the previous one so consumers can pick the s
 | Branch | Sits on | What it adds | Technical spec | Delta size |
 | :--- | :--- | :--- | :--- | :--- |
 | **`utls`** | `MetaCubeX/mihomo` tag | Replaces `metacubex/utls` with [oviron/utls](https://github.com/oviron/utls) (Firefox 158, Chrome 155, P-256 key-share fix, zstd CVE fix) | [FORK.md](FORK.md) | `go.mod` replace + `chrome155` |
-| **`compat`** *(default)* | `utls` | Client-side interoperability fixes against an `Xray-core 26.11.9` server (verified in CI against a real `xray` binary) | [FORK-COMPAT.md](FORK-COMPAT.md) | ~460 lines |
+| **`compat`** *(default)* | `utls` | Client-side interoperability fixes against an `Xray-core 26.12.22` server (verified in CI against a real `xray` binary) | [FORK-COMPAT.md](FORK-COMPAT.md) | ~460 lines |
 | **`full`** | `compat` | Client side of newer Xray-core server features not yet in upstream (`finalmask`, `Mux.Cool`, `MASQUE`, `XDrive`, `xdns`, reverse) | [FORK-FULL.md](https://github.com/oviron/mihomo/blob/full/FORK-FULL.md) | ~17k lines |
 
 `compat` is the default branch used daily by [oviron/flint](https://github.com/oviron/flint) and offered as an optional core in [oviron/flint-android](https://github.com/oviron/flint-android) via [oviron/libmihomo-android](https://github.com/oviron/libmihomo-android).
@@ -47,11 +47,11 @@ Each branch sits directly on top of the previous one so consumers can pick the s
 | **Browser TLS parrots** | `firefox` = Firefox 148; no Chrome 155 | `firefox` = Firefox 158 (with 240B GREASE ECH + X25519MLKEM768); adds `chrome155` | `utls` |
 | **P-256 key-share & zstd CVE** | Drops P-256 private key; `klauspost/compress v1.17.9` | Keeps every classical key share; bumps `klauspost/compress` to `v1.20.4` (`GHSA-fpmh-frq8-7rj8`) | `utls` |
 | **XTLS Vision padding** | Unpadded inner ClientHello ≥ 900 B (exposes PQ ClientHello size) | Supports Xray's `testseed` padding law and waits for whole TLS records before direct copy | `compat` |
-| **XHTTP / HTTPUpgrade / gRPC / REALITY parity** | Minor option & header mismatches with Xray-core 26.11.9 | Xray-compatible padding/query/method defaults, `?ed=N`, `client-version`, `grpc-opts.authority` | `compat` |
+| **XHTTP / HTTPUpgrade / gRPC / REALITY parity** | Minor option & header mismatches with Xray-core 26.12.22 | Xray-compatible padding/query/method defaults, `?ed=N`, `client-version`, `grpc-opts.authority` | `compat` |
 | **SOCKS5 / VLESS enc / XUDP** | Ignored SOCKS5 error reply; 17000 B vlessenc bound; per-process XUDP ID | Enforces SOCKS5 reply code, 16640 B bound, and optional `MIHOMO_XUDP_BASEKEY` | `compat` |
 | **Newer Xray transports** | Not implemented yet | `finalmask`, `Mux.Cool`, `MASQUE`, `XDrive`, `xdns` client support | `full` |
 
-Every fix in `compat` and `full` is tested against a real `ghcr.io/xtls/xray-core:26.11.9` binary in `xraytest/` on every push (`.github/workflows/oviron-test.yml`).
+Every fix in `compat` and `full` is tested against a real `ghcr.io/xtls/xray-core:26.12.22` binary in `xraytest/` on every push (`.github/workflows/oviron-test.yml`).
 
 ## Upstream Convergence Policy
 

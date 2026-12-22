@@ -2,7 +2,7 @@
 
 # oviron/mihomo
 
-**Временный многослойный набор патчей поверх [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) для актуальных TLS-отпечатков и совместимости с Xray-core 26.11.9.**
+**Временный многослойный набор патчей поверх [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) для актуальных TLS-отпечатков и совместимости с Xray-core 26.12.22.**
 
 [English](README.md) · **Русский**
 
@@ -24,7 +24,7 @@
 
 > [!IMPORTANT]
 > **Это временный форк-мост, а не постоянная замена апстрима.**
-> Он существует только пока [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) отстаёт по конкретным актуальным фичам для работы с серверами `Xray-core 26.11.9` и свежими TLS-отпечатками браузеров. Каждый слой чисто ребейзится на новые теги апстрима, а отдельные патчи **удаляются сразу, как только аналоги принимаются в апстрим**.
+> Он существует только пока [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) отстаёт по конкретным актуальным фичам для работы с серверами `Xray-core 26.12.22` и свежими TLS-отпечатками браузеров. Каждый слой чисто ребейзится на новые теги апстрима, а отдельные патчи **удаляются сразу, как только аналоги принимаются в апстрим**.
 
 ---
 
@@ -35,7 +35,7 @@
 | Ветка | База | Что добавляет | Спецификация | Объём |
 | :--- | :--- | :--- | :--- | :--- |
 | **`utls`** | тег `MetaCubeX/mihomo` | Подменяет `metacubex/utls` на [oviron/utls](https://github.com/oviron/utls/blob/oviron/README.ru.md) (Firefox 158, Chrome 155, фикс P-256 key share и zstd CVE) | [FORK.md](FORK.md) | `replace` в `go.mod` + `chrome155` |
-| **`compat`** *(по умолчанию)* | `utls` | Фиксы совместимости клиента с сервером `Xray-core 26.11.9` (проверяются в CI против реального бинарника `xray`) | [FORK-COMPAT.md](FORK-COMPAT.md) | ~460 строк |
+| **`compat`** *(по умолчанию)* | `utls` | Фиксы совместимости клиента с сервером `Xray-core 26.12.22` (проверяются в CI против реального бинарника `xray`) | [FORK-COMPAT.md](FORK-COMPAT.md) | ~460 строк |
 | **`full`** | `compat` | Клиентская часть новых возможностей Xray-core (`finalmask`, `Mux.Cool`, `MASQUE`, `XDrive`, `xdns`, reverse) | [FORK-FULL.md](https://github.com/oviron/mihomo/blob/full/FORK-FULL.md) | ~17 тыс. строк |
 
 Ветка `compat` используется по умолчанию в [oviron/flint](https://github.com/oviron/flint/blob/main/README.ru.md) и доступна как опциональное ядро в [oviron/flint-android](https://github.com/oviron/flint-android/blob/main/README.ru.md) через [oviron/libmihomo-android](https://github.com/oviron/libmihomo-android/blob/main/README.ru.md).
@@ -47,11 +47,11 @@
 | **TLS-отпечатки браузеров** | `firefox` = Firefox 148; нет Chrome 155 | `firefox` = Firefox 158 (с 240-байтным GREASE ECH и X25519MLKEM768); добавлен `chrome155` | `utls` |
 | **P-256 key share и zstd CVE** | Теряет приватный ключ P-256; `klauspost/compress v1.17.9` | Сохраняет все классические key share; обновлён `klauspost/compress` до `v1.20.4` (`GHSA-fpmh-frq8-7rj8`) | `utls` |
 | **Паддинг XTLS Vision** | Не паддит внутренний ClientHello ≥ 900 Б (выдаёт размер PQ ClientHello) | Поддерживает закон паддинга `testseed` из Xray и ждёт целые TLS-записи перед direct copy | `compat` |
-| **Совместимость XHTTP / HTTPUpgrade / gRPC / REALITY** | Мелкие расхождения опций и заголовков с Xray-core 26.11.9 | Дефолты XHTTP, `?ed=N`, `client-version`, `grpc-opts.authority` | `compat` |
+| **Совместимость XHTTP / HTTPUpgrade / gRPC / REALITY** | Мелкие расхождения опций и заголовков с Xray-core 26.12.22 | Дефолты XHTTP, `?ed=N`, `client-version`, `grpc-opts.authority` | `compat` |
 | **SOCKS5 / VLESS enc / XUDP** | Игнорирует код отказа SOCKS5; лимит 17000 Б; XUDP ID на процесс | Проверка кода ответа SOCKS5, лимит 16640 Б, переменная `MIHOMO_XUDP_BASEKEY` | `compat` |
 | **Новые транспорты Xray** | Пока не реализованы | Клиентская поддержка `finalmask`, `Mux.Cool`, `MASQUE`, `XDrive`, `xdns` | `full` |
 
-Все правки в `compat` и `full` на каждый пуш проверяются интеграционными тестами `xraytest/` против реального `ghcr.io/xtls/xray-core:26.11.9`.
+Все правки в `compat` и `full` на каждый пуш проверяются интеграционными тестами `xraytest/` против реального `ghcr.io/xtls/xray-core:26.12.22`.
 
 ## Политика возврата к апстриму
 
