@@ -7,8 +7,6 @@ import (
 	"math/big"
 	"strconv"
 	"sync"
-
-	"github.com/metacubex/mihomo/log"
 )
 
 // The server proves that it knows the password by owning the RSA key both
@@ -71,16 +69,6 @@ func deriveKey(password string) (*serverKey, error) {
 	return &serverKey{public: public, der: der}, nil
 }
 
-// xrayRejectsPasswordLength tells whether a server running Xray-core 26.11.9
-// refuses to start a session for a password of n bytes. Its derivation builds
-// both seeds by appending to one byte slice of the password; when the
-// allocator left that slice 8 spare bytes the seeds are one array, p equals q,
-// q is moved to the next prime and Go rejects a key whose primes are that
-// close. Go rounds a slice of more than 32 bytes up to a multiple of 16.
-func xrayRejectsPasswordLength(n int) bool {
-	return n > 32 && (n-1)%16 < 8
-}
-
 // The derivation takes a prime search, and the settings of a proxy are parsed
 // more than once when a configuration is loaded: the last few keys are kept.
 // They are found by a hash of the password, so that passwords no longer in
@@ -114,10 +102,5 @@ func keyFor(password string) (*serverKey, error) {
 		keys = append(keys[:0], keys[1:]...)
 	}
 	keys = append(keys, cachedKey{password: digest, key: key})
-	if xrayRejectsPasswordLength(len(password)) {
-		log.Warnln("[finalmask] xmc: a server running Xray-core 26.11.9 cannot use a password of %d bytes: "+
-			"its key derivation breaks for lengths 33-40, 49-56, 65-72, 81-88, 97-104 and 113, "+
-			"which includes a 36 character UUID. Use a password of another length", len(password))
-	}
 	return key, nil
 }

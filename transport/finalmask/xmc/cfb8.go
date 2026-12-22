@@ -46,32 +46,6 @@ func (s *cfb8) crypt(dst, src []byte) {
 	}
 }
 
-// skip moves a decrypting stream past ciphertext nobody wants to read. The
-// register is the last 16 bytes of ciphertext, so no block has to be
-// encrypted for it.
-func (s *cfb8) skip(ciphertext []byte) {
-	if len(ciphertext) >= aes.BlockSize {
-		copy(s.buf[:aes.BlockSize], ciphertext[len(ciphertext)-aes.BlockSize:])
-		s.pos = 0
-		return
-	}
-	for _, b := range ciphertext {
-		s.shift(b)
-	}
-}
-
-// register returns the shift register, the whole state of the stream.
-func (s *cfb8) register() (register [aes.BlockSize]byte) {
-	copy(register[:], s.buf[s.pos:])
-	return register
-}
-
-// restore puts the stream back to where register was taken.
-func (s *cfb8) restore(register [aes.BlockSize]byte) {
-	copy(s.buf[:], register[:])
-	s.pos = 0
-}
-
 func (s *cfb8) shift(b byte) {
 	if s.pos == cfb8Slide {
 		copy(s.buf[:], s.buf[s.pos+1:])

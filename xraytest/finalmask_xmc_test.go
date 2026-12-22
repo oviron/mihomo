@@ -19,7 +19,8 @@ import (
 
 // The xmc mask: the connection logs in like a Minecraft client before it
 // carries anything. Every connection takes about half a second of scheduled
-// pauses and a few hundred kilobytes of padding.
+// pauses and a few hundred kilobytes of padding, and the first one to a server
+// is preceded by a status request over a connection of its own.
 
 // fmXMCProfile is a player profile in the names of Xray's JSON, which mihomo
 // accepts as well.
@@ -83,11 +84,11 @@ func fmXMCClientStream(tap *fmTap) (stream []byte, complete bool) {
 }
 
 // fmXMCCheckHandshakePacket expects the connection to begin with the
-// Handshake packet of a Minecraft client of protocol 775 that wants to log in
-// to host and the port it dialed. The packet is not encrypted.
-func fmXMCCheckHandshakePacket(t *testing.T, tap *fmTap, host string) {
+// Handshake packet of a Minecraft client of the given protocol version that
+// wants to log in to host and the port it dialed. The packet is not encrypted.
+func fmXMCCheckHandshakePacket(t *testing.T, tap *fmTap, version uint64, host string) {
 	t.Helper()
-	want := []byte{0x00, 0x87, 0x06, byte(len(host))}
+	want := append(binary.AppendUvarint([]byte{0x00}, version), byte(len(host)))
 	want = append(want, host...)
 	want = append(want, byte(tap.port>>8), byte(tap.port), 0x02)
 	// a packet is its length as a varint and that many bytes
@@ -127,7 +128,7 @@ func TestFinalmaskXMC(t *testing.T) {
 		_, proxy, tap := fmXMCStart(t, "", false, settings, settings)
 		checkTCP(t, proxy, tg)
 		checkUDP(t, proxy, tg)
-		fmXMCCheckHandshakePacket(t, tap, "127.0.0.1")
+		fmXMCCheckHandshakePacket(t, tap, 777, "127.0.0.1")
 	})
 
 	// A password of 32 bytes, a hostname, two profiles on both sides, TLS
@@ -137,7 +138,7 @@ func TestFinalmaskXMC(t *testing.T) {
 		_, proxy, tap := fmXMCStart(t, "", true, settings, settings)
 		checkTCP(t, proxy, tg)
 		checkUDP(t, proxy, tg)
-		fmXMCCheckHandshakePacket(t, tap, "mc.example.org")
+		fmXMCCheckHandshakePacket(t, tap, 777, "mc.example.org")
 	})
 
 	// The client logs in as a profile from the end of the server's list;
@@ -163,33 +164,76 @@ func TestFinalmaskXMC(t *testing.T) {
 		checkUDP(t, proxy, tg)
 	})
 
-	// The server sends a keep-alive packet every 15 seconds. The client
-	// answers it when a Read comes across it, here one that the caller gives
-	// up on after 16 seconds, and the stream goes on.
+	// The server sends a keep-alive packet every 15 seconds, and both sides a
+	// packet per tick. The caller gives up on a Read after 16 seconds of that,
+	// and the stream goes on.
 	t.Run("keep-alive", func(t *testing.T) {
 		settings := fmXMCSettings("keep-alive", "", "Player_One")
-		_, proxy, tap := fmXMCStart(t, "", false, settings, settings)
+		_, proxy, _ := fmXMCStart(t, "", false, settings, settings)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		conn, err := proxy.DialContext(ctx, tcpMetadata(tg.tcp))
 		require.NoError(t, err)
 		defer conn.Close()
 		echoRoundTrip(t, conn, 4)
-		before, _ := fmXMCClientStream(tap)
 
 		require.NoError(t, conn.SetReadDeadline(time.Now().Add(16*time.Second)))
 		_, err = conn.Read(make([]byte, 4))
 		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
-		// the answer is all the client sent meanwhile: a packet of 8 bytes
-		// and its ID, encrypted
-		after, complete := fmXMCClientStream(tap)
-		require.True(t, complete, "the tap stopped recording")
-		require.Equal(t, 10, len(after)-len(before), "bytes sent while idle")
 		require.NoError(t, conn.SetReadDeadline(time.Time{}))
 
 		echoRoundTrip(t, conn, 4)
 		echoRoundTrip(t, conn, 100_000)
 	})
+
+	// The server presents an older version: the client learns it from the
+	// status. Its Login Success has no session ID.
+	t.Run("older-version", func(t *testing.T) {
+		server := fmXMCSettings("older version", "", "Player_One")
+		server["protocolVersion"] = 775
+		_, proxy, tap := fmXMCStart(t, "", false, server, fmXMCSettings("older version", "", "Player_One"))
+		checkTCP(t, proxy, tg)
+		fmXMCCheckHandshakePacket(t, tap, 775, "127.0.0.1")
+	})
+
+	// A configured version is taken as it is, and a server of another one
+	// refuses the client.
+	t.Run("fixed-version", func(t *testing.T) {
+		server := fmXMCSettings("fixed version", "", "Player_One")
+		server["protocolVersion"] = 776
+		_, proxy, tap := fmXMCStart(t, "", false, server, server)
+		checkTCP(t, proxy, tg)
+		fmXMCCheckHandshakePacket(t, tap, 776, "127.0.0.1")
+
+		client := fmXMCSettings("fixed version", "", "Player_One")
+		client["protocol-version"] = 777
+		x, proxy, _ := fmXMCStart(t, "", false, server, client)
+		require.ErrorContains(t, fmXMCDialError(t, proxy, tg), "multiplayer.disconnect.incompatible")
+		x.waitCount(t, "unsupported protocol version: 777 (server presents 776)", 1)
+	})
+
+	// The padding and the channels can be chosen.
+	for name, change := range map[string]obj{
+		"no-padding":     {"noPadding": true},
+		"empty-paddings": {"paddings": []obj{}},
+		"paddings": {"paddings": []obj{
+			{"length": "1000-2000", "direction": "c2s"},
+			{"length": "300000", "direction": "s2c", "delay": "20"},
+			{"length": "40000-50000", "direction": "c2s", "delay": "10-30"},
+			{"length": "5", "direction": "s2c"},
+		}},
+		"channels": {"dataChannel": "my.mod:stream/a", "paddingChannel": "my.mod:sync"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			settings := fmXMCSettings("padding and channels", "", "Player_One")
+			for key, value := range change {
+				settings[key] = value
+			}
+			_, proxy, _ := fmXMCStart(t, "", false, settings, settings)
+			checkTCP(t, proxy, tg)
+			checkUDP(t, proxy, tg)
+		})
+	}
 
 	// With TCP Fast Open the connection would only be made by the first
 	// write; the mask gets a connected one, with the address it names in
@@ -206,7 +250,7 @@ func TestFinalmaskXMC(t *testing.T) {
 			"finalmask": obj{"tcp": []obj{fmMask("xmc", settings)}},
 		})
 		checkTCP(t, proxy, tg)
-		fmXMCCheckHandshakePacket(t, tap, "127.0.0.1")
+		fmXMCCheckHandshakePacket(t, tap, 777, "127.0.0.1")
 	})
 
 	// The client derives another key than the server shows and stops before
@@ -224,8 +268,8 @@ func TestFinalmaskXMC(t *testing.T) {
 			fmXMCSettings("same password", "", "stranger"))
 		err := fmXMCDialError(t, proxy, tg)
 		require.ErrorContains(t, err, "the server refused the login")
-		require.ErrorContains(t, err, "not white-listed")
-		x.waitCount(t, "unknown login profile", 1)
+		require.ErrorContains(t, err, "multiplayer.disconnect.not_whitelisted")
+		x.waitCount(t, "authentication rejected", 1)
 	})
 
 	t.Run("no-mask-on-the-client", func(t *testing.T) {
@@ -239,37 +283,16 @@ func TestFinalmaskXMC(t *testing.T) {
 	})
 }
 
-// Xray-core 26.11.9 cannot serve a password of 33-40, 49-56, 65-72, 81-88,
-// 97-104 or 113 bytes, a UUID among them: its key derivation builds the seeds
-// of both primes in one array, gets two neighbouring primes and Go refuses
-// such a key for every connection, which Xray then leaves open and silent.
-// mihomo warns about these lengths and derives the key a correct derivation
-// gives. This test pins the defect of that Xray release, not a behaviour of
-// mihomo.
-func TestFinalmaskXMCXrayRejects36BytePassword(t *testing.T) {
+// Xray-core before 26.12 derived a broken key from a password of 33-40, 49-56,
+// 65-72, 81-88, 97-104 or 113 bytes, a UUID among them, and refused every
+// connection. These passwords work now.
+func TestFinalmaskXMCPasswordLengths(t *testing.T) {
 	tg := startTargets(t)
-	settings := fmXMCSettings(userUUID, "", "Player_One")
-	require.Len(t, settings["password"], 36)
-	x, proxy, _ := fmXMCStart(t, "", false, settings, settings)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	conn, err := proxy.DialContext(ctx, tcpMetadata(tg.tcp))
-	if err == nil {
-		defer conn.Close()
-		require.NoError(t, conn.SetDeadline(time.Now().Add(3*time.Second)))
-		if _, err = conn.Write([]byte("ping")); err == nil {
-			_, err = conn.Read(make([]byte, 4))
-		}
+	for _, length := range []int{33, 36, 40, 56, 65, 113} {
+		t.Run(fmt.Sprint(length), func(t *testing.T) {
+			settings := fmXMCSettings(strings.Repeat(userUUID, 4)[:length], "", "Player_One")
+			_, proxy, _ := fmXMCStart(t, "", false, settings, settings)
+			checkTCP(t, proxy, tg)
+		})
 	}
-	if err == nil {
-		t.Fatal("this Xray serves a 36 byte xmc password: its key derivation is fixed. " +
-			"Turn this test into a positive one and drop the warning about such passwords " +
-			"(xrayRejectsPasswordLength in transport/finalmask/xmc)")
-	}
-	if x.count("|p - q| too small") == 0 {
-		t.Logf("the connection failed with %v; waiting for Xray to log why. If the message does not come, "+
-			"this Xray fails on a 36 byte password in another way than 26.11.9 did", err)
-	}
-	x.waitCount(t, "parse rsa private key: crypto/rsa: |p - q| too small", 1)
 }
