@@ -8,60 +8,69 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 )
 
-type associationEntry struct {
-	user  string
-	count int
+// associationKey ties the datagrams of a client to its UDP ASSOCIATE request.
+// They come from another source port than the control connection, but arrive on
+// the port it was made to. The port keeps the listeners apart: each may have
+// its own users.
+type associationKey struct {
+	peer netip.Addr
+	port uint16
+}
+
+type association struct {
+	user string
 }
 
 var (
 	associationMu sync.RWMutex
-	associations  = make(map[netip.Addr]*associationEntry)
+	// the live associations of a key, the newest last
+	associations = make(map[associationKey][]*association)
 )
 
-func addAssociation(peer netip.Addr, user string) {
-	associationMu.Lock()
-	defer associationMu.Unlock()
-
-	if entry, ok := associations[peer]; ok {
-		entry.user = user
-		entry.count++
-		return
+func newAssociationKey(remote, local net.Addr) (key associationKey, ok bool) {
+	var r, l C.Metadata
+	if r.SetRemoteAddr(remote) != nil || l.SetRemoteAddr(local) != nil {
+		return key, false
 	}
-	associations[peer] = &associationEntry{user: user, count: 1}
+	peer := r.AddrPort().Addr()
+	if !peer.IsValid() {
+		return key, false
+	}
+	return associationKey{peer: peer.Unmap(), port: l.AddrPort().Port()}, true
 }
 
-func removeAssociation(peer netip.Addr) {
+// addAssociation registers the user until the returned func is called.
+func addAssociation(key associationKey, user string) (remove func()) {
+	entry := &association{user: user}
 	associationMu.Lock()
-	defer associationMu.Unlock()
+	associations[key] = append(associations[key], entry)
+	associationMu.Unlock()
 
-	entry, ok := associations[peer]
-	if !ok {
-		return
-	}
-	if entry.count--; entry.count <= 0 {
-		delete(associations, peer)
+	return func() {
+		associationMu.Lock()
+		defer associationMu.Unlock()
+		old := associations[key]
+		left := make([]*association, 0, len(old))
+		for _, a := range old {
+			if a != entry {
+				left = append(left, a)
+			}
+		}
+		if len(left) == 0 {
+			delete(associations, key)
+		} else {
+			associations[key] = left
+		}
 	}
 }
 
-func lookupAssociation(peer netip.Addr) (string, bool) {
+// lookupAssociation returns the user of the newest live association.
+func lookupAssociation(key associationKey) (user string, ok bool) {
 	associationMu.RLock()
 	defer associationMu.RUnlock()
-
-	entry, ok := associations[peer]
-	if !ok {
+	live := associations[key]
+	if len(live) == 0 {
 		return "", false
 	}
-	return entry.user, true
-}
-
-func addrOf(addr net.Addr) (netip.Addr, bool) {
-	m := C.Metadata{}
-	if err := m.SetRemoteAddr(addr); err != nil {
-		return netip.Addr{}, false
-	}
-	ip := m.AddrPort().Addr()
-	if !ip.IsValid() {
-		return netip.Addr{}, false
-	}
-	return ip.Unmap(), true
+	return live[len(live)-1].user, true
 }

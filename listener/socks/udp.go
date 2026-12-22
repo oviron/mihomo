@@ -106,15 +106,12 @@ func handleSocksUDP(pc net.PacketConn, tunnel C.Tunnel, buf []byte, put func(), 
 	}
 
 	if store != nil && store.Authenticator() != nil {
-		peer, ok := addrOf(addr)
-		if !ok {
-			if put != nil {
-				put()
-			}
-			return
+		var user string
+		key, ok := newAssociationKey(addr, pc.LocalAddr())
+		if ok {
+			user, ok = lookupAssociation(key)
 		}
-		user, ok := lookupAssociation(peer)
-		if !ok {
+		if !ok { // no authenticated UDP ASSOCIATE behind this datagram
 			if put != nil {
 				put()
 			}

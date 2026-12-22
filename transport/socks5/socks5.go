@@ -107,6 +107,13 @@ type User struct {
 
 // ServerHandshake fast-tracks SOCKS initialization to get target address to connect on server side.
 func ServerHandshake(rw net.Conn, authenticator auth.Authenticator) (addr Addr, command Command, user string, err error) {
+	return ServerHandshakeAssociate(rw, authenticator, nil)
+}
+
+// ServerHandshakeAssociate is ServerHandshake that calls onAssociate, if set,
+// before it grants a UDP ASSOCIATE request: the client may send its first
+// datagram as soon as it reads the reply.
+func ServerHandshakeAssociate(rw net.Conn, authenticator auth.Authenticator, onAssociate func(user string)) (addr Addr, command Command, user string, err error) {
 	// Read RFC 1928 for request and reply structure and sizes.
 	buf := make([]byte, MaxAddrLen)
 	// read VER, NMETHODS, METHODS
@@ -197,6 +204,9 @@ func ServerHandshake(rw net.Conn, authenticator auth.Authenticator) (addr Addr, 
 		if localAddr == nil {
 			err = ErrAddressNotSupported
 		} else {
+			if command == CmdUDPAssociate && onAssociate != nil {
+				onAssociate(user)
+			}
 			// write VER REP RSV ATYP BND.ADDR BND.PORT
 			_, err = rw.Write(bytes.Join([][]byte{{5, 0, 0}, localAddr}, []byte{}))
 		}
