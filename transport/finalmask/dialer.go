@@ -12,6 +12,7 @@ import (
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/transport/finalmask/mask"
 )
 
 // Dialer applies the masks to every connection the inner dialer opens. An
@@ -79,26 +80,48 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 	if strings.HasPrefix(network, "udp") {
 		return d.dialUDP(ctx, network, address)
 	}
-	conn, err := d.inner.DialContext(ctx, network, address)
+	if len(d.config.tcp) == 0 {
+		return d.inner.DialContext(ctx, network, address)
+	}
+	inner := connectedDialer{d.inner}
+	conn, err := inner.DialContext(ctx, network, address)
 	if err != nil {
 		return nil, err
 	}
-	if len(d.config.tcp) > 0 && N.NeedHandshake(conn) {
-		// With TCP Fast Open the connection is only made by its first write:
-		// until then it has no addresses and drops the deadlines it is given,
-		// both of which masks rely on. Make it now, without data.
-		if _, err := conn.Write(nil); err != nil {
-			_ = conn.Close()
-			return nil, err
-		}
-	}
 	for _, m := range d.config.tcp {
-		wrapped, err := m.WrapConn(conn)
+		var wrapped net.Conn
+		if sm, ok := m.(mask.TCPServerMask); ok {
+			wrapped, err = sm.WrapConnTo(ctx, conn, inner, address)
+		} else {
+			wrapped, err = m.WrapConn(conn)
+		}
 		if err != nil {
 			_ = conn.Close()
 			return nil, fmt.Errorf("finalmask: %w", err)
 		}
 		conn = wrapped
+	}
+	return conn, nil
+}
+
+// connectedDialer opens the TCP connections the masks work on. With TCP Fast
+// Open a connection is only made by its first write: until then it has no
+// addresses and drops the deadlines it is given, both of which masks rely on.
+// Here it is made at once, without data.
+type connectedDialer struct {
+	C.Dialer
+}
+
+func (d connectedDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := d.Dialer.DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	if N.NeedHandshake(conn) {
+		if _, err := conn.Write(nil); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
 	}
 	return conn, nil
 }
