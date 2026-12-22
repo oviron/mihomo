@@ -319,6 +319,17 @@ the `hysteria2` outbound. `finalmask` gives it `salamander`, `udphop` and
     s3: {endpoint: https://s3.example.org, region: auto, bucket: name}
 ```
 
+An Xray-core server takes only Mux.Cool and reverse proxy connections over
+xdrive, so the proxy is always in Mux.Cool, with or without `mux`: at least
+128 sessions on a connection and no limit on its reuse. `mux` can still give
+UDP connections of its own (`xudp-concurrency`) and set `xudp-proxy-udp443` to
+`reject` (default) or `allow`; `skip`, negative values and `smux` are config
+errors. Without an enabled `mux`, UDP needs `udp: true`. The client deletes
+nothing in the storage, its credentials need only create, read and list; what
+was downloaded stays there until the server removes the ended session. A
+template may use `nextPagePath` and `{pageToken}`. Needs Xray-core v26.12.22
+on the server.
+
 The stream goes through objects in a storage both ends can reach; the client
 never connects to the server. `server` and `port` of the proxy are not dialed,
 the storage is reached at its own address through the proxy's dialer and with
@@ -406,6 +417,7 @@ option is rejected when the config is loaded.
 | `fragment` | tcp | splits the TLS ClientHello into several TLS records, or the chosen writes into small TCP segments; the server needs no setting |
 | `header-custom` | tcp, udp | a configurable exchange of bytes before the data (tcp), or a header on every datagram or a datagram of its own (udp) |
 | `sudoku` | tcp, udp | recodes the stream or every datagram into the bytes of sudoku hints |
+| `proxy-protocol` | tcp | a PROXY protocol header ahead of the data, `version` 1 or 2 (default); a server with the mask requires it |
 | `xmc` | tcp | the connection starts like a Minecraft client logging in, then carries the data in plugin messages |
 | `noise` | udp | junk datagrams ahead of the first packet, from a list or from a Lua script; the server needs no setting |
 | `salamander` | udp | the obfuscation of Hysteria 2 for any UDP transport; with `packet-size` it is Gecko |
@@ -414,6 +426,7 @@ option is rejected when the config is loaded.
 | `xdns` | udp | carries the datagrams in DNS queries through public resolvers |
 | `xicmp` | udp | carries the datagrams in ICMP echo; `dgram: true` needs no root, which is the only way on Android |
 | `realm` | udp | reaches a server behind NAT through a rendezvous server and hole punching |
+| `turn` | udp | reaches the server through a TURN relay; the server needs no setting |
 
 `quic-params` is local tuning of every QUIC connection the proxy makes to its
 server: the hysteria2 outbound, the hysteria transport, XHTTP over HTTP/3 and
@@ -449,7 +462,19 @@ What goes with it:
   checksum intact. Not checked inside a VPN app, where the socket also has
   to be protected from the tunnel. UDP masks can't
   be combined with `realm-opts` of the hysteria2 outbound, and `udphop`,
-  `xdns`, `xicmp` and `realm`, which pick where to send, not with its `ports`.
+  `xdns`, `xicmp`, `realm` and `turn`, which pick where to send, not with its
+  `ports`.
+- `proxy-protocol` sends the local address of the client in the clear.
+- `domains[].alphabet` of `xdns` is a string of 32 letters and digits for the
+  query names, the same as on the server.
+- `turn` takes `servers: [{server, username, password}]`, where `server` is
+  `host`, `host:port` (3478 by default) or `turn:host:port`; `timeout` in ms
+  (5000, from 500 to 30000), `lifetime` in seconds (600, from 60 to 3600),
+  `idle` in seconds (300, from 1 to 3600) and `no-channel-bind` (false). A
+  datagram grows by 44 to 47 bytes until the channel is bound, or always with
+  `no-channel-bind` (56 to 59 for an IPv6 server), and by 4 to 7 after that.
+  The relay is reached over UDP only, and an IPv6 server behind an IPv4 relay
+  is an error. Not checked against a TURN server in use, coturn for one.
 - `tls-config` of `realm` and of the HTTPS resolvers of `xdns` takes
   `server-name`, `alpn`, `pinned-peer-cert-sha256` and
   `verify-peer-cert-by-name`. Any other field that is set, `allowInsecure`
@@ -460,6 +485,8 @@ Not carried over from Xray-core:
 
 - The server halves of the masks, and `filter`, which filters the clients of
   a server. `filter` is accepted and ignored.
+- The Chromium HTTP/2 fingerprint of the HTTPS resolvers of `xdns`, and
+  `worker` for the TCP ones.
 - `realm.portMapping` (UPnP and NAT-PMP): it needs five more modules, whose
   sockets would not go through mihomo's dialer.
 - The Chrome fingerprint of the QUIC handshake (`disableChromeParrot` turns it
@@ -502,7 +529,7 @@ v1.1.1 (later versions need a newer Go than `go.mod` declares).
 
 ## Xray-core behaviour worth knowing
 
-Found while testing against v26.11.9, for whoever configures the server:
+Found while testing against v26.11.9 and v26.12.22, for whoever configures the server:
 
 - `xmc`: a `password` of 33 to 40, 49 to 56, 65 to 72, 81 to 88, 97 to 104 or
   113 bytes does not work. The server derives an RSA key from it that Go
@@ -517,8 +544,6 @@ Found while testing against v26.11.9, for whoever configures the server:
 - `xicmp`: the server takes every echo request with more than 8 bytes of
   data for a client, an ordinary ping included, and writes a line of level
   Error to its log for each.
-- `xdns` with resolvers of type `tcp`: Xray-core's own client sends the DNS
-  messages without the length prefix. mihomo sends it.
 - `xdns` and the mKCP `mtu` of the server: the server drops a datagram of
   its own that does not fit into a DNS answer (`err size` in its log) and
   mKCP has to send the data again, which costs speed. Nothing is
