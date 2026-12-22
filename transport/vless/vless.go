@@ -43,7 +43,7 @@ type DstAddr struct {
 	AddrType byte
 	Addr     []byte
 	Port     uint16
-	Mux      bool // currently used for XUDP only
+	Mux      bool // CommandMux, no address: XUDP and Mux.Cool
 	Reverse  bool // CommandRvs, no address
 }
 
