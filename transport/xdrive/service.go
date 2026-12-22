@@ -1,6 +1,8 @@
 package xdrive
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"time"
 
@@ -26,13 +28,25 @@ const (
 	serviceInitialBackoff = 200 * time.Millisecond
 	serviceMaxInflight    = 64
 	serviceMaxBackoff     = 8 * time.Second
+	serviceTokenTimeout   = time.Minute
 )
 
-func minDuration(a, b time.Duration) time.Duration {
-	if a < b {
-		return a
+// What is read of a response at most; an object has the limit of its reader.
+const (
+	maxListResponse     = 32 << 20
+	maxMetadataResponse = 1 << 20
+	maxErrorResponse    = 64 << 10
+)
+
+var errTooLarge = errors.New("the content exceeds the size limit")
+
+// readLimited reads all of r, or fails with errTooLarge.
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if int64(len(data)) > limit {
+		return nil, errTooLarge
 	}
-	return b
+	return data, err
 }
 
 // jitter returns a delay between half of backoff and backoff.

@@ -16,8 +16,8 @@ import (
 	"io"
 	neturl "net/url"
 	"regexp"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/metacubex/http"
@@ -40,6 +40,10 @@ type opTemplate struct {
 	Headers    map[string]string `json:"headers"`
 	Body       string            `json:"body"`
 	NamesRegex string            `json:"namesRegex"`
+
+	// NextPagePath is where the JSON answer of a listing has the token of the next page, which
+	// replaces {pageToken} in the URL of the next request, query-escaped. It is empty at first.
+	NextPagePath string `json:"nextPagePath"`
 
 	// HrefPath makes the operation two-step, as in the Yandex Disk REST API: the first request
 	// answers with a JSON body, the URL found at HrefPath is then called with HrefMethod (GET by
@@ -75,7 +79,7 @@ type templateStorage struct {
 	folder   string
 	secrets  []string
 
-	tokenMu     sync.Mutex
+	tokenLock   chan struct{} // held while the token is used or fetched
 	token       string
 	tokenExpiry time.Time
 }
@@ -93,6 +97,9 @@ func newTemplateStorage(config *Config) (Storage, error) {
 	}
 	if tmpl.List.NamesRegex == "" {
 		return nil, errors.New("xdrive: template list needs a namesRegex")
+	}
+	if tmpl.List.NextPagePath != "" && !strings.Contains(tmpl.List.URL, "{pageToken}") {
+		return nil, errors.New("xdrive: a template list with nextPagePath needs {pageToken} in its URL")
 	}
 	re, err := regexp.Compile(tmpl.List.NamesRegex)
 	if err != nil {
@@ -116,6 +123,8 @@ func newTemplateStorage(config *Config) (Storage, error) {
 		tmpl:     tmpl,
 		folder:   config.RemoteFolder,
 		secrets:  config.Secrets,
+
+		tokenLock: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -124,7 +133,7 @@ const maxTemplateConcurrency = 256
 func (s *templateStorage) baseVars() map[string]string {
 	vars := map[string]string{"folder": s.folder}
 	for i, secret := range s.secrets {
-		vars["secret"+itoa(i)] = secret
+		vars["secret"+strconv.Itoa(i)] = secret
 	}
 	return vars
 }
@@ -138,20 +147,6 @@ func subst(tmpl string, vars map[string]string) string {
 		out = strings.ReplaceAll(out, "{"+k+"}", v)
 	}
 	return out
-}
-
-func itoa(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	var b [20]byte
-	pos := len(b)
-	for i > 0 {
-		pos--
-		b[pos] = byte('0' + i%10)
-		i /= 10
-	}
-	return string(b[pos:])
 }
 
 func (s *templateStorage) storedName(name string) string {
@@ -198,37 +193,39 @@ func (s *templateStorage) authHeaders(ctx context.Context, vars map[string]strin
 		enc := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
 		return map[string]string{"Authorization": "Basic " + enc}, nil
 	default:
-		return nil, fmt.Errorf("unsupported auth type: %v", s.tmpl.Auth.Type)
+		return nil, permanentError{fmt.Errorf("unsupported auth type: %v", s.tmpl.Auth.Type)}
 	}
 }
 
-func (s *templateStorage) accessToken(ctx context.Context) (string, error) {
-	s.tokenMu.Lock()
-	defer s.tokenMu.Unlock()
+// permanentError is one that another attempt would only repeat.
+type permanentError struct{ error }
 
+func (e permanentError) Unwrap() error { return e.error }
+
+func (s *templateStorage) accessToken(ctx context.Context) (string, error) {
+	select {
+	case s.tokenLock <- struct{}{}:
+		defer func() { <-s.tokenLock }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 	if s.token != "" && time.Now().Before(s.tokenExpiry) {
 		return s.token, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, serviceTokenTimeout)
+	defer cancel()
 
-	form := make(map[string]string, len(s.tmpl.Auth.Form))
+	form := make(neturl.Values, len(s.tmpl.Auth.Form))
 	vars := s.baseVars()
-	values := strings.Builder{}
-	first := true
 	for k, v := range s.tmpl.Auth.Form {
-		form[k] = subst(v, vars)
-		if !first {
-			values.WriteByte('&')
-		}
-		first = false
-		values.WriteString(k)
-		values.WriteByte('=')
-		values.WriteString(form[k])
+		form.Set(k, subst(v, vars))
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.tmpl.Auth.TokenURL,
-		strings.NewReader(values.String()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.tmpl.Auth.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", fmt.Errorf("failed to build the token request: %w", withoutURL(err))
+		return "", permanentError{fmt.Errorf("failed to build the token request: %w", withoutURL(err))}
+	}
+	if req.URL.Scheme != "http" && req.URL.Scheme != "https" || req.URL.Host == "" {
+		return "", permanentError{errors.New("tokenUrl must be an http(s) URL with a host")}
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
@@ -237,12 +234,16 @@ func (s *templateStorage) accessToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("failed to fetch the token: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if status := resp.StatusCode; status != http.StatusOK {
+		err := fmt.Errorf("the token endpoint answered %v", status) // not what it said, that may quote a secret
+		if status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests {
+			err = permanentError{err}
+		}
+		return "", err
+	}
+	payload, err := readLimited(resp.Body, maxMetadataResponse)
 	if err != nil {
 		return "", fmt.Errorf("failed to read the token response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("the token endpoint answered %v: %v", resp.StatusCode, string(payload))
 	}
 
 	path := s.tmpl.Auth.TokenPath
@@ -251,7 +252,7 @@ func (s *templateStorage) accessToken(ctx context.Context) (string, error) {
 	}
 	token := jsonString(payload, path)
 	if token == "" {
-		return "", fmt.Errorf("the token response has no token at %v", path)
+		return "", permanentError{fmt.Errorf("the token response has no token at %v", path)}
 	}
 
 	lifetime := int64(3600)
@@ -260,6 +261,7 @@ func (s *templateStorage) accessToken(ctx context.Context) (string, error) {
 			lifetime = n
 		}
 	}
+	lifetime = min(lifetime, 365*24*60*60)
 	if lifetime > 60 {
 		lifetime -= 60
 	}
@@ -268,13 +270,20 @@ func (s *templateStorage) accessToken(ctx context.Context) (string, error) {
 	return s.token, nil
 }
 
-func (s *templateStorage) invalidateToken() {
-	s.tokenMu.Lock()
-	s.token = ""
-	s.tokenMu.Unlock()
+// invalidateToken drops a token the service refused, unless there is a newer one.
+func (s *templateStorage) invalidateToken(ctx context.Context, token string) {
+	select {
+	case s.tokenLock <- struct{}{}:
+		if s.token == token {
+			s.token = ""
+		}
+		<-s.tokenLock
+	case <-ctx.Done():
+	}
 }
 
-func (s *templateStorage) do(ctx context.Context, op *opTemplate, vars map[string]string, body []byte) (int, []byte, error) {
+// do sends one request and reads at most limit of a successful answer.
+func (s *templateStorage) do(ctx context.Context, op *opTemplate, vars map[string]string, body []byte, limit int64) (int, []byte, error) {
 	backoff := serviceInitialBackoff
 	var lastErr error
 
@@ -290,16 +299,19 @@ func (s *templateStorage) do(ctx context.Context, op *opTemplate, vars map[strin
 				return 0, nil, ctx.Err()
 			case <-time.After(jitter(backoff)):
 			}
-			backoff *= 2
-			if backoff > serviceMaxBackoff {
-				backoff = serviceMaxBackoff
-			}
+			backoff = min(backoff*2, serviceMaxBackoff)
 		}
 
 		var authHeaders map[string]string
 		if !op.presigned {
 			headers, err := s.authHeaders(ctx, vars)
 			if err != nil {
+				if ctx.Err() != nil {
+					return 0, nil, ctx.Err()
+				}
+				if errors.As(err, new(permanentError)) {
+					return 0, nil, err
+				}
 				lastErr = err
 				continue
 			}
@@ -331,40 +343,49 @@ func (s *templateStorage) do(ctx context.Context, op *opTemplate, vars map[strin
 		case <-ctx.Done():
 			return 0, nil, ctx.Err()
 		}
-		resp, err := s.client.Do(req)
+		status, payload, err := s.roundTrip(req, limit)
 		<-s.inflight
-		if err != nil {
-			if ctx.Err() != nil {
-				return 0, nil, ctx.Err()
-			}
-			lastErr = fmt.Errorf("request failed: %w", withoutURL(err))
-			continue
+		if ctx.Err() != nil {
+			return 0, nil, ctx.Err()
 		}
-		payload, err := io.ReadAll(io.LimitReader(resp.Body, templateResponseLimit+1))
-		resp.Body.Close()
-		if err != nil {
-			if ctx.Err() != nil {
-				return 0, nil, ctx.Err()
-			}
-			lastErr = fmt.Errorf("failed to read response: %w", err)
-			continue
+		if errors.Is(err, errTooLarge) {
+			return 0, nil, err
 		}
-		if len(payload) > templateResponseLimit {
-			return 0, nil, errors.New("the response exceeds the size limit")
+		if err != nil {
+			lastErr = err
+			continue
 		}
 
-		if resp.StatusCode == http.StatusUnauthorized && s.tmpl.Auth.Type == "oauth2" && !op.presigned {
-			s.invalidateToken()
+		if status == http.StatusUnauthorized && s.tmpl.Auth.Type == "oauth2" && !op.presigned {
+			s.invalidateToken(ctx, vars["token"])
 			lastErr = errors.New("the service rejected the token")
 			continue
 		}
-		if s.retryable(resp.StatusCode, payload) {
-			lastErr = fmt.Errorf("the service answered %v", resp.StatusCode)
+		if s.retryable(status, payload) {
+			lastErr = fmt.Errorf("the service answered %v", status)
 			continue
 		}
-		return resp.StatusCode, payload, nil
+		return status, payload, nil
 	}
 	return 0, nil, lastErr
+}
+
+func (s *templateStorage) roundTrip(req *http.Request, limit int64) (int, []byte, error) {
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("request failed: %w", withoutURL(err))
+	}
+	defer resp.Body.Close()
+	var payload []byte
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		payload, err = readLimited(resp.Body, limit)
+	} else { // an error page counts by its status, however long it is
+		payload, err = io.ReadAll(io.LimitReader(resp.Body, maxErrorResponse))
+	}
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	return resp.StatusCode, payload, nil
 }
 
 // withoutURL drops the URL from an error of the HTTP client or of the URL
@@ -381,16 +402,12 @@ func withoutURL(err error) error {
 	return err
 }
 
-// templateResponseLimit bounds what is read of one response: a segment,
-// which a service may wrap in base64 and JSON, or a page of a listing.
-const templateResponseLimit = 4*maxSegmentBytes + 1<<20
-
 // run performs op, following its href when the operation is two-step.
-func (s *templateStorage) run(ctx context.Context, op *opTemplate, vars map[string]string, body []byte) (int, []byte, error) {
+func (s *templateStorage) run(ctx context.Context, op *opTemplate, vars map[string]string, body []byte, limit int64) (int, []byte, error) {
 	if op.HrefPath == "" {
-		return s.do(ctx, op, vars, body)
+		return s.do(ctx, op, vars, body, limit)
 	}
-	status, payload, err := s.do(ctx, op, vars, nil)
+	status, payload, err := s.do(ctx, op, vars, nil, maxMetadataResponse)
 	if err != nil || status < 200 || status >= 300 {
 		return status, payload, err
 	}
@@ -398,7 +415,7 @@ func (s *templateStorage) run(ctx context.Context, op *opTemplate, vars map[stri
 	if href == "" {
 		return 0, nil, fmt.Errorf("the response has no href at %v", op.HrefPath)
 	}
-	return s.do(ctx, &opTemplate{Method: op.HrefMethod, URL: href, presigned: true}, vars, body)
+	return s.do(ctx, &opTemplate{Method: op.HrefMethod, URL: href, presigned: true}, vars, body, limit)
 }
 
 func (s *templateStorage) Put(ctx context.Context, name string, data []byte) error {
@@ -411,7 +428,7 @@ func (s *templateStorage) Put(ctx context.Context, name string, data []byte) err
 		body = []byte(subst(s.tmpl.Put.Body, vars))
 	}
 
-	status, payload, err := s.run(ctx, &s.tmpl.Put, vars, body)
+	status, payload, err := s.run(ctx, &s.tmpl.Put, vars, body, maxMetadataResponse)
 	if err != nil {
 		return err
 	}
@@ -421,11 +438,11 @@ func (s *templateStorage) Put(ctx context.Context, name string, data []byte) err
 	return nil
 }
 
-func (s *templateStorage) Get(ctx context.Context, name string) ([]byte, error) {
+func (s *templateStorage) Get(ctx context.Context, name string, limit int64) ([]byte, error) {
 	vars := s.baseVars()
 	vars["name"] = s.storedName(name)
 
-	status, payload, err := s.run(ctx, &s.tmpl.Get, vars, nil)
+	status, payload, err := s.run(ctx, &s.tmpl.Get, vars, nil, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -439,67 +456,67 @@ func (s *templateStorage) Get(ctx context.Context, name string) ([]byte, error) 
 	}
 }
 
-func (s *templateStorage) Delete(ctx context.Context, name string) error {
+// listStoredNames calls visit with every name the service lists for prefix.
+func (s *templateStorage) listStoredNames(ctx context.Context, prefix string, visit func(string)) error {
 	vars := s.baseVars()
-	vars["name"] = s.storedName(name)
-
-	status, payload, err := s.run(ctx, &s.tmpl.Delete, vars, nil)
-	if err != nil {
-		return err
+	vars["prefix"] = prefix
+	vars["pageToken"] = ""
+	seen := make(map[string]bool)
+	for {
+		status, payload, err := s.run(ctx, &s.tmpl.List, vars, nil, maxListResponse)
+		if err != nil {
+			return err
+		}
+		if status == http.StatusNotFound && vars["pageToken"] == "" {
+			return nil
+		}
+		if status < 200 || status >= 300 {
+			return fmt.Errorf("list of %v answered %v: %v", prefix, status, string(payload))
+		}
+		token := ""
+		if s.tmpl.List.NextPagePath != "" {
+			if !json.Valid(payload) {
+				return errors.New("invalid JSON in a paginated list")
+			}
+			if node := jsonWalk(payload, s.tmpl.List.NextPagePath); node != nil {
+				var ok bool
+				if token, ok = node.(string); !ok {
+					return errors.New("the token of the next list page is not a string")
+				}
+			}
+			if seen[token] {
+				return errors.New("list pagination did not advance")
+			}
+		}
+		for _, match := range s.tmpl.names.FindAllStringSubmatch(string(payload), -1) {
+			visit(match[1])
+		}
+		if token == "" {
+			return nil
+		}
+		seen[token] = true
+		vars["pageToken"] = neturl.QueryEscape(token)
 	}
-	if status == http.StatusNotFound || (status >= 200 && status < 300) {
-		return nil
-	}
-	return fmt.Errorf("delete of %v answered %v: %v", name, status, string(payload))
 }
 
 func (s *templateStorage) List(ctx context.Context, prefix string) ([]Entry, error) {
-	vars := s.baseVars()
 	flat := s.storedName(prefix)
-	vars["prefix"] = flat
-
-	status, payload, err := s.run(ctx, &s.tmpl.List, vars, nil)
-	if err != nil {
-		return nil, err
-	}
-	if status == http.StatusNotFound {
-		return nil, nil
-	}
-	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("list of %v answered %v: %v", prefix, status, string(payload))
-	}
-
-	matches := s.tmpl.names.FindAllStringSubmatch(string(payload), -1)
-	if !s.tmpl.Flatten {
-		entries := make([]Entry, 0, len(matches))
-		for _, m := range matches {
-			entries = append(entries, Entry{Name: m[1]})
+	seen := make(map[string]bool)
+	var entries []Entry
+	err := s.listStoredNames(ctx, flat, func(name string) {
+		if s.tmpl.Flatten {
+			rest, ok := strings.CutPrefix(name, flat+flatSeparator)
+			if !ok {
+				return
+			}
+			name, _, _ = strings.Cut(rest, flatSeparator)
 		}
-		return entries, nil
-	}
-
-	want := flat + flatSeparator
-	seen := make(map[string]bool, len(matches))
-	entries := make([]Entry, 0, len(matches))
-	for _, m := range matches {
-		name := m[1]
-		if !strings.HasPrefix(name, want) {
-			continue
+		if name != "" && !seen[name] {
+			seen[name] = true
+			entries = append(entries, Entry{Name: name})
 		}
-		rest := strings.TrimPrefix(name, want)
-		if rest == "" {
-			continue
-		}
-		if cut := strings.Index(rest, flatSeparator); cut >= 0 {
-			rest = rest[:cut]
-		}
-		if seen[rest] {
-			continue
-		}
-		seen[rest] = true
-		entries = append(entries, Entry{Name: rest})
-	}
-	return entries, nil
+	})
+	return entries, err
 }
 
 func (s *templateStorage) Close() error {

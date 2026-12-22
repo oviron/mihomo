@@ -11,6 +11,7 @@ import (
 	"github.com/metacubex/mihomo/component/ech"
 	tlsC "github.com/metacubex/mihomo/component/tls"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/transport/muxcool"
 	"github.com/metacubex/mihomo/transport/vmess"
 	"github.com/metacubex/mihomo/transport/xdrive"
 
@@ -85,6 +86,41 @@ func newXDriveClient(option *VlessOption, httpClient xdrive.HTTPDoer) (*xdrive.C
 		}
 	}
 	return xdrive.NewClient(cfg)
+}
+
+// MuxCoolRequired reports whether the server takes nothing but Mux.Cool from
+// the proxy: Xray-core refuses every other VLESS request over xdrive, except
+// those of a reverse proxy.
+func MuxCoolRequired(proxy ProxyAdapter) bool {
+	switch p := proxy.(type) {
+	case *SingMux:
+		return MuxCoolRequired(p.ProxyAdapter)
+	case *Vless:
+		return p.option.Network == "xdrive"
+	}
+	return false
+}
+
+// initXDrive sets up m for a proxy over xdrive the way Xray-core does: at least
+// muxcool.DefaultConcurrency sessions on a connection, any number of them over
+// its life, as every connection is a session in the storage. Nothing can be
+// left to the proxy. Without a "mux" option UDP still needs "udp: true".
+func (m *MuxCool) initXDrive(option MuxCoolOption, dial muxcool.DialFunc) error {
+	if option.Concurrency < 0 || option.XudpConcurrency < 0 || option.XudpProxyUDP443 == "skip" {
+		return errors.New(`mux: over the xdrive transport everything has to be multiplexed, a negative concurrency and "skip" are not supported`)
+	}
+	client := func(concurrency int) *muxcool.Client {
+		return muxcool.NewClientWithLimits(dial, muxcool.Limits{MaxConcurrency: max(concurrency, muxcool.DefaultConcurrency)})
+	}
+	m.tcp = client(option.Concurrency)
+	switch {
+	case !option.Enabled && !m.ProxyAdapter.SupportUDP():
+	case option.XudpConcurrency > 0:
+		m.udp = client(option.XudpConcurrency)
+	default:
+		m.udp, m.shared = m.tcp, true
+	}
+	return nil
 }
 
 // xdriveHTTPClient is how the s3 and template services reach the storage: over

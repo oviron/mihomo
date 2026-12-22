@@ -35,10 +35,14 @@ func (s *localStorage) resolve(name string) (string, error) {
 	if clean == "/" {
 		return "", fmt.Errorf("xdrive: invalid object name: %s", name)
 	}
-	if strings.HasPrefix(path.Base(clean), tempPrefix) {
+	local, err := filepath.Localize(clean[1:])
+	if err != nil {
+		return "", fmt.Errorf("xdrive: invalid object name: %s", name)
+	}
+	if strings.HasPrefix(filepath.Base(local), tempPrefix) {
 		return "", fmt.Errorf("xdrive: reserved object name: %s", name)
 	}
-	return filepath.Join(s.root, filepath.FromSlash(clean[1:])), nil
+	return filepath.Join(s.root, local), nil
 }
 
 func (s *localStorage) Put(ctx context.Context, name string, data []byte) error {
@@ -71,35 +75,29 @@ func (s *localStorage) Put(ctx context.Context, name string, data []byte) error 
 	return nil
 }
 
-func (s *localStorage) Get(ctx context.Context, name string) ([]byte, error) {
+func (s *localStorage) Get(ctx context.Context, name string, limit int64) ([]byte, error) {
 	full, err := s.resolve(name)
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(full)
+	file, err := os.Open(full)
 	// on Windows a file that is just being renamed into place cannot be opened
 	for wait := 0; err != nil && !os.IsNotExist(err) && runtime.GOOS == "windows" && wait < 200 && ctx.Err() == nil; wait++ {
 		time.Sleep(10 * time.Millisecond)
-		data, err = os.ReadFile(full)
+		file, err = os.Open(full)
 	}
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, errNotFound
 		}
+		return nil, fmt.Errorf("xdrive: failed to open %s: %w", name, err)
+	}
+	defer file.Close()
+	data, err := readLimited(file, limit)
+	if err != nil {
 		return nil, fmt.Errorf("xdrive: failed to read %s: %w", name, err)
 	}
 	return data, nil
-}
-
-func (s *localStorage) Delete(ctx context.Context, name string) error {
-	full, err := s.resolve(name)
-	if err != nil {
-		return err
-	}
-	if err := os.RemoveAll(full); err != nil {
-		return fmt.Errorf("xdrive: failed to delete %s: %w", name, err)
-	}
-	return nil
 }
 
 func (s *localStorage) List(ctx context.Context, prefix string) ([]Entry, error) {

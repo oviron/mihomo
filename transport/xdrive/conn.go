@@ -2,10 +2,13 @@ package xdrive
 
 import (
 	"context"
+	"io"
 	"net"
 	"os"
 	"sync"
 	"time"
+
+	"github.com/metacubex/mihomo/common/net/deadline"
 )
 
 var placeholderAddr = &net.TCPAddr{IP: net.IP{127, 0, 0, 1}, Port: 0}
@@ -19,10 +22,10 @@ type Conn struct {
 	readMu  sync.Mutex
 	readBuf []byte
 
-	deadlineMu    sync.Mutex
-	readDeadline  time.Time
-	writeDeadline time.Time
+	readDeadline  deadline.PipeDeadline
+	writeDeadline deadline.PipeDeadline
 
+	closing   chan struct{}
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -33,58 +36,69 @@ func newConn(ctx context.Context, storage Storage, writePrefix, readPrefix strin
 		cancel: cancel,
 		writer: newWALWriter(ctx, storage, writePrefix, p),
 		reader: newWALReader(ctx, storage, readPrefix, p),
+
+		readDeadline:  deadline.MakePipeDeadline(),
+		writeDeadline: deadline.MakePipeDeadline(),
+		closing:       make(chan struct{}),
 	}
 }
 
 func (c *Conn) Read(b []byte) (int, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
+	expired := c.readDeadline.Wait()
+	if isClosed(c.closing) {
+		return 0, io.ErrClosedPipe
+	}
+	if isClosed(expired) {
+		return 0, os.ErrDeadlineExceeded
+	}
+	if len(b) == 0 {
+		return 0, nil
+	}
 	if len(c.readBuf) == 0 {
-		data, err := c.receive()
-		if err != nil {
-			return 0, err
+		select {
+		case data, ok := <-c.reader.ch:
+			if !ok {
+				return 0, c.reader.Err()
+			}
+			c.readBuf = data
+		case <-c.closing:
+			return 0, io.ErrClosedPipe
+		case <-expired:
+			return 0, os.ErrDeadlineExceeded
 		}
-		c.readBuf = data
 	}
 	n := copy(b, c.readBuf)
 	c.readBuf = c.readBuf[n:]
+	if len(c.readBuf) == 0 {
+		c.readBuf = nil // let go of the segment
+	}
 	return n, nil
 }
 
-func (c *Conn) receive() ([]byte, error) {
-	deadline := c.getDeadline(true)
-	if deadline.IsZero() {
-		data, ok := <-c.reader.ch
-		if !ok {
-			return nil, c.reader.Err()
-		}
-		return data, nil
-	}
-	if !time.Now().Before(deadline) {
-		return nil, os.ErrDeadlineExceeded
-	}
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	select {
-	case data, ok := <-c.reader.ch:
-		if !ok {
-			return nil, c.reader.Err()
-		}
-		return data, nil
-	case <-timer.C:
-		return nil, os.ErrDeadlineExceeded
-	}
-}
-
 func (c *Conn) Write(b []byte) (int, error) {
-	if deadline := c.getDeadline(false); !deadline.IsZero() && !time.Now().Before(deadline) {
-		return 0, os.ErrDeadlineExceeded
+	n, err := c.writer.writeUntil(b, c.writeDeadline.Wait(), c.closing)
+	if err == errWriteStopped {
+		if isClosed(c.closing) {
+			err = io.ErrClosedPipe
+		} else {
+			err = os.ErrDeadlineExceeded
+		}
 	}
-	n, err := c.writer.Write(b)
-	if err == nil {
+	if n > 0 {
 		c.reader.Wake() // an answer is likely to follow
 	}
 	return n, err
+}
+
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
 }
 
 // closeWait bounds how long Close keeps storing what is still buffered.
@@ -95,6 +109,7 @@ const closeWait = 10 * time.Second
 // is dropped as it is and the server ends it by its own timeout.
 func (c *Conn) Close() error {
 	c.closeOnce.Do(func() {
+		close(c.closing)
 		done := make(chan error, 1)
 		go func() { done <- c.writer.Close() }()
 		select {
@@ -110,33 +125,18 @@ func (c *Conn) Close() error {
 func (c *Conn) LocalAddr() net.Addr  { return placeholderAddr }
 func (c *Conn) RemoteAddr() net.Addr { return placeholderAddr }
 
-func (c *Conn) getDeadline(read bool) time.Time {
-	c.deadlineMu.Lock()
-	defer c.deadlineMu.Unlock()
-	if read {
-		return c.readDeadline
-	}
-	return c.writeDeadline
-}
-
 func (c *Conn) SetDeadline(t time.Time) error {
-	c.deadlineMu.Lock()
-	defer c.deadlineMu.Unlock()
-	c.readDeadline = t
-	c.writeDeadline = t
+	c.readDeadline.Set(t)
+	c.writeDeadline.Set(t)
 	return nil
 }
 
 func (c *Conn) SetReadDeadline(t time.Time) error {
-	c.deadlineMu.Lock()
-	defer c.deadlineMu.Unlock()
-	c.readDeadline = t
+	c.readDeadline.Set(t)
 	return nil
 }
 
 func (c *Conn) SetWriteDeadline(t time.Time) error {
-	c.deadlineMu.Lock()
-	defer c.deadlineMu.Unlock()
-	c.writeDeadline = t
+	c.writeDeadline.Set(t)
 	return nil
 }

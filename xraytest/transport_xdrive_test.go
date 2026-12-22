@@ -61,7 +61,7 @@ func trXDriveProxy(t *testing.T, encryption string, opts obj) C.Proxy {
 }
 
 // trXDriveCheck pushes streams through the storage: one after another and
-// several at once, each a session of its own.
+// several at once, in Mux.Cool, which the client turns on by itself.
 func trXDriveCheck(t *testing.T, proxy C.Proxy, tg targets) {
 	t.Helper()
 	require.NoError(t, trRoundTrip(proxy, tg, 16, 30*time.Second))
@@ -75,20 +75,97 @@ func trXDriveCheck(t *testing.T, proxy C.Proxy, tg targets) {
 	}
 }
 
-// The local service: client and server share a directory. The client runs
-// plain VLESS streams, one session each, without Mux.Cool.
+// The local service: client and server share a directory. All connections
+// share one session in it.
 func TestTransportXDriveLocal(t *testing.T) {
 	tg := startTargets(t)
 	folder := t.TempDir()
 	encryption := trXDriveServer(t, obj{"service": "local", "remoteFolder": folder})
 	proxy := trXDriveProxy(t, encryption, obj{"service": "local", "remote-folder": folder})
 	trXDriveCheck(t, proxy, tg)
+	checkTLS(t, proxy, tg)
+	require.False(t, proxy.SupportUDP(), "no udp: true, no UDP")
 
-	// both sides delete what they have read: nothing piles up
+	streams, err := os.ReadDir(folder + "/streams")
+	require.NoError(t, err)
+	require.Len(t, streams, 1, "sessions in the storage")
+
+	// the server deletes the announcements it has seen
 	time.Sleep(time.Second)
 	entries, err := os.ReadDir(folder + "/sessions")
 	require.NoError(t, err)
 	require.Empty(t, entries, "announcements left behind")
+}
+
+// UDP goes in Mux.Cool as well, on the connection of TCP or on its own.
+func TestTransportXDriveUDP(t *testing.T) {
+	tg := startTargets(t)
+	for name, test := range map[string]struct {
+		mux      map[string]any
+		sessions int
+	}{
+		"shared": {nil, 1},
+		"own":    {map[string]any{"enabled": true, "concurrency": 1, "xudp-concurrency": 1}, 2}, // 1 is raised to 128
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := t.TempDir()
+			encryption := trXDriveServer(t, obj{"service": "local", "remoteFolder": folder})
+			mapping := map[string]any{
+				"name": "xray", "type": "vless", "uuid": userUUID, "encryption": encryption,
+				"server": "storage.invalid", "port": 443, "udp": true, "network": "xdrive",
+				"xdrive-opts": map[string]any{"service": "local", "remote-folder": folder},
+			}
+			if test.mux != nil {
+				mapping["mux"] = test.mux
+			}
+			proxy, err := adapter.ParseProxy(mapping)
+			require.NoError(t, err)
+			defer proxy.Close()
+			require.True(t, proxy.SupportUDP())
+			parallel(t, 4, func(t *testing.T) {
+				checkTCP(t, proxy, tg)
+				checkUDP(t, proxy, tg)
+			})
+			checkUDPFullCone(t, proxy, tg)
+			streams, err := os.ReadDir(folder + "/streams")
+			require.NoError(t, err)
+			require.Len(t, streams, test.sessions, "sessions in the storage")
+		})
+	}
+}
+
+// The other request an inbound on xdrive takes: the connection of a reverse
+// proxy bridge.
+func TestTransportXDriveReverse(t *testing.T) {
+	tg := startTargets(t)
+	folder := t.TempDir()
+	decryption, encryption := trVlessEnc(t)
+	socksPort := freePort(t)
+	socks := inbound("socks", socksPort, obj{"auth": "noauth"}, nil)
+	socks["tag"] = "socks-in"
+	x := startXrayConfig(t, obj{
+		"log": obj{"loglevel": "debug"},
+		"inbounds": []obj{
+			inbound("vless", freePort(t), obj{"clients": []obj{{"id": userUUID, "reverse": obj{"tag": "rvs"}}}, "decryption": decryption},
+				obj{"network": "xdrive", "xdriveSettings": obj{"service": "local", "remoteFolder": folder}}),
+			socks,
+		},
+		"outbounds": []obj{freedom("direct")},
+		"routing":   obj{"rules": []obj{{"inboundTag": []string{"socks-in"}, "outboundTag": "rvs"}}},
+	})
+	tunnel := &directTunnel{}
+	defer tunnel.close()
+	bridge, err := adapter.ParseProxy(map[string]any{
+		"name": "bridge", "type": "vless", "uuid": userUUID, "encryption": encryption,
+		"server": "storage.invalid", "port": 443, "reverse": map[string]any{"tag": "from-server"},
+		"network": "xdrive", "xdrive-opts": map[string]any{"service": "local", "remote-folder": folder},
+	}, adapter.WithTunnelForAPI(tunnel))
+	require.NoError(t, err)
+	defer bridge.Close()
+	x.waitCount(t, "tcp:v1.rvs.cool", 1)
+	time.Sleep(time.Second) // the server registers the reverse outbound
+	user := newProxy(t, obj{"type": "socks5", "port": socksPort})
+	require.NoError(t, trRoundTrip(user, tg, 256<<10, 30*time.Second))
 }
 
 func TestTransportXDriveNeedsEncryption(t *testing.T) {

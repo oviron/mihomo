@@ -145,10 +145,10 @@ func (c *Carrier) closeWithError(err error) {
 	close(c.done)
 	c.mu.Unlock()
 
-	_ = c.conn.Close()
-	for _, s := range sessions {
+	for _, s := range sessions { // first, as closing some transports takes a while
 		s.abort(err)
 	}
+	_ = c.conn.Close()
 }
 
 func (c *Carrier) open(network Network, destination M.Socksaddr, globalID [8]byte) (*session, error) {
