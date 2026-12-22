@@ -318,3 +318,36 @@ func TestSettings(t *testing.T) {
 		require.Error(t, err, name)
 	}
 }
+
+// slowDialer opens the first socket at once and the others not before the
+// context ends, like a proxy that does not answer.
+type slowDialer struct {
+	testDialer
+	waiting chan struct{}
+}
+
+func (d *slowDialer) ListenPacket(ctx context.Context, network, address string, rAddrPort netip.AddrPort) (net.PacketConn, error) {
+	if d.count() == 0 {
+		return d.testDialer.ListenPacket(ctx, network, address, rAddrPort)
+	}
+	d.waiting <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A hop that waits for its socket holds up neither the traffic nor Close.
+func TestSlowHop(t *testing.T) {
+	s := newServer(t, 1)
+	dest := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), s.ports[0])
+	m, err := New(map[string]any{"mode": "intervalLocal", "interval": 5})
+	require.NoError(t, err)
+	m.unit = 10 * time.Millisecond
+	d := &slowDialer{waiting: make(chan struct{}, 1)}
+	pc, err := m.DialPacketConn(context.Background(), d, dest)
+	require.NoError(t, err)
+	<-d.waiting
+	start := time.Now()
+	echo(t, pc.(*Conn), dest, 50*time.Millisecond)
+	require.NoError(t, pc.Close())
+	require.Less(t, time.Since(start), 2*time.Second)
+}

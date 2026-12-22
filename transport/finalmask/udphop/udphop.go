@@ -173,6 +173,7 @@ func (m *Mask) DialPacketConn(ctx context.Context, dialer mask.Dialer, dest neti
 		readCh:  make(chan packet),
 		closeCh: make(chan struct{}),
 	}
+	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.readDeadline.init()
 	c.wg.Add(1)
 	go c.recv(c.cur)
@@ -222,6 +223,8 @@ type Conn struct {
 	mask    *Mask
 	dialer  mask.Dialer
 	logical *net.UDPAddr
+	ctx     context.Context // of the sockets opened later, ends with Close
+	cancel  context.CancelFunc
 
 	mu            sync.RWMutex
 	pre           *socket // the previous socket, still read for one interval
@@ -255,27 +258,38 @@ func (c *Conn) run() {
 	}
 }
 
+// hop is only called by run, so cur and remote stay what they are while it
+// opens a socket. That can take time through another proxy and must hold up
+// neither the writes nor Close, which ends it.
 func (c *Conn) hop() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	select {
-	case <-c.closeCh:
-		return
-	default:
-	}
-	remote := c.remote
+	c.mu.RLock()
+	cur, remote := c.cur, c.remote
+	c.mu.RUnlock()
 	if c.mask.remote {
 		remote = c.mask.pick(remote)
 	}
-	if c.mask.local || (remote != c.remote && !c.cur.system()) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	var next *socket
+	if c.mask.local || (remote != c.remote && !cur.system()) {
+		ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 		conn, err := c.dialer.ListenPacket(ctx, "udp", "", remote)
 		cancel()
 		if err != nil {
 			log.Debugln("[finalmask] udphop: can't open a new socket, staying on the old one: %v", err)
 			return
 		}
-		next := newSocket(conn)
+		next = newSocket(conn)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	select {
+	case <-c.closeCh:
+		if next != nil {
+			_ = next.Close()
+		}
+		return
+	default:
+	}
+	if next != nil {
 		_ = next.SetWriteDeadline(c.writeDeadline)
 		setBuffers(next, c.readBuffer, c.writeBuffer)
 		if c.pre != nil {
@@ -357,6 +371,7 @@ func (c *Conn) WriteTo(p []byte, _ net.Addr) (int, error) {
 
 func (c *Conn) Close() error {
 	c.closeOnce.Do(func() {
+		c.cancel()
 		c.mu.Lock()
 		close(c.closeCh)
 		if c.pre != nil {
