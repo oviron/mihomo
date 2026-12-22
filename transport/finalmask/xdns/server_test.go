@@ -68,7 +68,7 @@ type testServer struct {
 func newTestServer(t *testing.T, names ...string) *testServer {
 	s := &testServer{fragments: map[byte]map[byte][]byte{}, received: make(chan []byte, 1024)}
 	for _, name := range names {
-		d, err := newDomain(name, 0, 0, []int{1, 5, 16, 28}, 0)
+		d, err := newDomain(name, 0, 0, []int{1, 5, 16, 28}, 0, "")
 		require.NoError(t, err)
 		s.domains = append(s.domains, d)
 	}

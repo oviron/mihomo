@@ -67,6 +67,7 @@ type fmXDNSTunnel struct {
 	lenLimit   int // 255 when 0
 	labelLimit int // 63 when 0
 	extraPoll  int
+	alphabet   string // base32 when empty
 	// seed is the seed of mkcp-legacy on both sides, none when empty.
 	seed string
 	// mtuExtra is added to the mKCP MTU of the server.
@@ -192,6 +193,9 @@ func (tn fmXDNSTunnel) domains(xrayNames bool) []obj {
 	set("edns0", "edns0", tn.edns0)
 	set("len-limit", "lenLimit", tn.lenLimit)
 	set("label-limit", "labelLimit", tn.labelLimit)
+	if tn.alphabet != "" {
+		domain["alphabet"] = tn.alphabet
+	}
 	return []obj{domain}
 }
 
@@ -542,6 +546,7 @@ func TestFinalmaskXDNSRejectsBadOptions(t *testing.T) {
 		"no domains":   {fmMask("xdns", obj{"resolvers": resolvers})},
 		"no resolvers": {fmMask("xdns", obj{"domains": domains})},
 		"record type":  {fmMask("xdns", obj{"domains": []obj{{"names": []string{fmXDNSDomain}, "types": []int{15}}}, "resolvers": resolvers})},
+		"alphabet":     {fmMask("xdns", obj{"domains": []obj{{"names": []string{fmXDNSDomain}, "alphabet": "abc"}}, "resolvers": resolvers})},
 		"edns0":        {fmMask("xdns", obj{"domains": []obj{{"names": []string{fmXDNSDomain}, "edns0": 100}}, "resolvers": resolvers})},
 		"long domain":  {fmMask("xdns", obj{"domains": []obj{{"names": []string{fmXDNSDomain}, "lenLimit": 40}}, "resolvers": resolvers})},
 		"scheme":       {fmMask("xdns", obj{"domains": domains, "resolvers": fmXDNSResolver("quic://192.0.2.53")})},
@@ -688,6 +693,34 @@ func TestFinalmaskXDNS(t *testing.T) {
 			used[q.domain+" "+q.qtype.String()] = true
 		}
 		require.Len(t, used, 8, used)
+	})
+
+	// Another alphabet than base32, the same on both sides, in the names of
+	// the queries and in those of the CNAME answers.
+	for name, qtype := range map[string]int{"alphabet": 16, "alphabet-cname": 5} {
+		t.Run(name, func(t *testing.T) {
+			tn := fmXDNSTunnel{names: one, types: []int{qtype}, edns0: 1232, alphabet: "V9U8T0S1RQPONMLKJIHGFEDCBA765432"}
+			x, port := tn.start(t)
+			tn.check(t, x, tn.proxy(t, fmXDNSResolver(loopback(port).String())), tg)
+		})
+	}
+
+	t.Run("alphabet-mismatch", func(t *testing.T) {
+		tn := fmXDNSTunnel{names: one, edns0: 1232, alphabet: "0123456789abcdefghijklmnopqrstuv"}
+		_, port := tn.start(t)
+		tn.alphabet = ""
+		fmCheckFails(t, tn.proxy(t, fmXDNSResolver(loopback(port).String())), tg)
+	})
+
+	// Both ends turn an internationalized name into the same ASCII one.
+	t.Run("internationalized-domain", func(t *testing.T) {
+		tn := fmXDNSTunnel{names: []string{"xn--e1afmkfd.example.com"}, edns0: 1232}
+		mtu := tn.mtu()
+		tn.names = []string{"пример.example.com"}
+		tn.mtuExtra = mtu - tn.mtu()
+		tn.clientMTU = mtu
+		x, port := tn.start(t)
+		tn.check(t, x, tn.proxy(t, fmXDNSResolver(loopback(port).String())), tg)
 	})
 
 	// Resolvers reached over TCP and over HTTPS.
