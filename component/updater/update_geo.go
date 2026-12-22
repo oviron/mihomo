@@ -122,7 +122,7 @@ func UpdateGeoIp() (err error) {
 		return fmt.Errorf("can't download GeoIP database file: no data")
 	}
 
-	if err = geodata.VerifyGeodataBytes(data); err != nil {
+	if err = geodata.VerifyGeoIPBytes(data); err != nil {
 		return fmt.Errorf("invalid GeoIP database file: %w", err)
 	}
 
@@ -150,7 +150,7 @@ func UpdateGeoSite() (err error) {
 		return fmt.Errorf("can't download GeoSite database file: no data")
 	}
 
-	if err = geodata.VerifyGeodataBytes(data); err != nil {
+	if err = geodata.VerifyGeoSiteBytes(data); err != nil {
 		return fmt.Errorf("invalid GeoSite database file: %w", err)
 	}
 

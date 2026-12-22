@@ -3,15 +3,20 @@ package geodata
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/metacubex/mihomo/common/singleflight"
 	"github.com/metacubex/mihomo/component/geodata/router"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
+
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 )
 
 var (
@@ -54,61 +59,92 @@ func SetSiteMatcher(newMatcher string) {
 	}
 }
 
-func verifyGeodataReader(r io.Reader, fileSize int64) error {
+// verifyGeodataReader checks the wire format of a GeoSiteList or a GeoIPList,
+// both a list of entries with a country code and a list of messages. It holds
+// one entry at a time and builds no matcher.
+func verifyGeodataReader(r io.Reader, fileSize int64, item proto.Message) error {
 	if fileSize == 0 {
 		return fmt.Errorf("invalid geodata file: empty file")
 	}
 
-	br := bufio.NewReader(r)
-	var pos int64
-	var b [1]byte
+	limited := &io.LimitedReader{R: r, N: fileSize}
+	br := bufio.NewReader(limited)
+	remaining := func() int64 { return limited.N + int64(br.Buffered()) }
+	var entry []byte
 
-	for pos < fileSize {
+	for remaining() > 0 {
+		offset := fileSize - remaining()
 		// Each top-level entry starts with 0x0A (protobuf field 1, wire type 2).
-		if _, err := io.ReadFull(br, b[:]); err != nil {
+		tag, err := br.ReadByte()
+		if err != nil {
 			return fmt.Errorf("invalid geodata file: %w", err)
 		}
-		pos++
-		if b[0] != 0x0A {
-			return fmt.Errorf("invalid geodata file: unexpected byte 0x%02X at offset %d", b[0], pos-1)
+		if tag != 0x0A {
+			return fmt.Errorf("invalid geodata file: unexpected byte 0x%02X at offset %d", tag, offset)
 		}
-
-		// Decode the entry length varint.
-		var entryLen uint64
-		var shift uint
-		for {
-			if _, err := io.ReadFull(br, b[:]); err != nil {
-				return fmt.Errorf("invalid geodata file: truncated varint at offset %d: %w", pos, err)
-			}
-			pos++
-			entryLen |= uint64(b[0]&0x7F) << shift
-			if b[0] < 0x80 {
-				break
-			}
-			shift += 7
-			if shift >= 64 {
-				return fmt.Errorf("invalid geodata file: varint overflow at offset %d", pos)
-			}
+		size, err := binary.ReadUvarint(br)
+		if err != nil {
+			return fmt.Errorf("invalid geodata file: entry length at offset %d: %w", offset, err)
 		}
-
-		if entryLen == 0 {
-			return fmt.Errorf("invalid geodata file: zero-length entry at offset %d", pos)
+		if size > uint64(remaining()) {
+			return fmt.Errorf("invalid geodata file: truncated entry at offset %d", offset)
 		}
-
-		if _, err := io.CopyN(io.Discard, br, int64(entryLen)); err != nil {
-			return fmt.Errorf("invalid geodata file: truncated entry at offset %d: %w", pos, err)
+		if uint64(cap(entry)) < size {
+			entry = make([]byte, size)
 		}
-		pos += int64(entryLen)
-	}
-
-	if pos != fileSize {
-		return fmt.Errorf("invalid geodata file: truncated (last entry ends at %d, file size %d)", pos, fileSize)
+		entry = entry[:size]
+		if _, err = io.ReadFull(br, entry); err != nil {
+			return fmt.Errorf("invalid geodata file: truncated entry at offset %d: %w", offset, err)
+		}
+		if err = verifyGeodataEntry(entry, item); err != nil {
+			return fmt.Errorf("invalid geodata file: entry at offset %d: %w", offset, err)
+		}
 	}
 
 	return nil
 }
 
-func verifyGeodataFile(path string) error {
+// verifyGeodataEntry decodes the list items one by one into item, like the
+// loader does, but keeps none of them.
+func verifyGeodataEntry(entry []byte, item proto.Message) error {
+	hasCode := false
+	for len(entry) > 0 {
+		num, typ, n := protowire.ConsumeTag(entry)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		if !num.IsValid() {
+			return fmt.Errorf("invalid field number %d", num)
+		}
+		entry = entry[n:]
+		if n = protowire.ConsumeFieldValue(num, typ, entry); n < 0 {
+			return protowire.ParseError(n)
+		}
+		switch num {
+		case 1: // country_code
+			code, m := protowire.ConsumeBytes(entry[:n])
+			if typ != protowire.BytesType || m < 0 || len(code) == 0 || !utf8.Valid(code) {
+				return fmt.Errorf("invalid country code")
+			}
+			hasCode = true
+		case 2: // domain or cidr
+			data, m := protowire.ConsumeBytes(entry[:n])
+			if typ != protowire.BytesType || m < 0 {
+				return fmt.Errorf("invalid list item")
+			}
+			if err := proto.Unmarshal(data, item); err != nil {
+				return err
+			}
+		}
+		entry = entry[n:]
+	}
+	if !hasCode {
+		return fmt.Errorf("no country code")
+	}
+	return nil
+}
+
+func verifyGeodataFile(path string, item proto.Message) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -119,19 +155,23 @@ func verifyGeodataFile(path string) error {
 	if err != nil {
 		return err
 	}
-	return verifyGeodataReader(f, info.Size())
+	return verifyGeodataReader(f, info.Size(), item)
 }
 
-func VerifyGeodataBytes(data []byte) error {
-	return verifyGeodataReader(bytes.NewReader(data), int64(len(data)))
+func VerifyGeoSiteBytes(data []byte) error {
+	return verifyGeodataReader(bytes.NewReader(data), int64(len(data)), &router.Domain{})
+}
+
+func VerifyGeoIPBytes(data []byte) error {
+	return verifyGeodataReader(bytes.NewReader(data), int64(len(data)), &router.CIDR{})
 }
 
 func Verify(name string) error {
 	switch name {
 	case C.GeositeName:
-		return verifyGeodataFile(C.Path.GeoSite())
+		return verifyGeodataFile(C.Path.GeoSite(), &router.Domain{})
 	case C.GeoipName:
-		return verifyGeodataFile(C.Path.GeoIP())
+		return verifyGeodataFile(C.Path.GeoIP(), &router.CIDR{})
 	default:
 		return fmt.Errorf("not support name")
 	}
