@@ -150,8 +150,8 @@ func cbMuxCheck(t *testing.T, x *xray, proxy C.Proxy, tg targets) {
 	checkTCP(t, proxy, tg)
 	checkUDP(t, proxy, tg)
 	// the server took both as sessions of Mux.Cool
-	x.waitCount(t, "common/mux: received request for tcp:", 1)
-	x.waitCount(t, "common/mux: received request for udp:", 1)
+	x.waitCount(t, "proxy/vless/multiplex: received request for tcp:", 1)
+	x.waitCount(t, "proxy/vless/multiplex: received request for udp:", 1)
 	checkTLS(t, proxy, tg)
 	checkUDPFullCone(t, proxy, tg)
 	parallel(t, 6, func(t *testing.T) {
@@ -172,17 +172,17 @@ func cbMuxXHTTPCheck(t *testing.T, x *xray, proxy C.Proxy, tg targets) {
 	x.waitFor(t, "two TCP connections outside Mux.Cool", func() bool { return cbPastMux(x, cbDirect) >= 2 })
 	require.Equal(t, 0, carriers(x), "TCP must not go into Mux.Cool on XHTTP")
 	checkUDP(t, proxy, tg)
-	x.waitCount(t, "common/mux: received request for udp:", 1)
+	x.waitCount(t, "proxy/vless/multiplex: received request for udp:", 1)
 	checkUDPFullCone(t, proxy, tg)
 	parallel(t, 6, func(t *testing.T) {
 		checkTCP(t, proxy, tg)
 		checkUDP(t, proxy, tg)
 	})
 	// without mux every UDP association is a connection of its own: an XUDP
-	// one to v1.mux.cool for VLESS, a UDP one for Trojan
+	// one to v1.mux.cool, which the server serves with the same code
 	require.Equal(t, 1, carriers(x), "the UDP sessions must share one Mux.Cool connection")
 	require.Equal(t, 0, cbPastMux(x, cbDirectUDP), "a UDP association went past Mux.Cool")
-	require.Equal(t, 0, x.count("common/mux: received request for tcp:"), "a TCP stream went into Mux.Cool")
+	require.Equal(t, 0, x.count("proxy/vless/multiplex: received request for tcp:"), "a TCP stream went into Mux.Cool")
 }
 
 // TestCombinedLayers runs the stacks that take a piece from each part of the
@@ -257,7 +257,7 @@ func TestCombinedLayers(t *testing.T) {
 
 	// Mux.Cool over the transports and the masks of the other parts.
 	mux := "mux: {enabled: true}\nudp: true\n"
-	trojan := "type: trojan\npassword: %UUID%\nsni: example.org\nskip-cert-verify: true\n"
+	tls := "uuid: %UUID%\ntls: true\nservername: example.org\nskip-cert-verify: true\n"
 	trRun(t, []trCase{
 		{
 			name:   "vless-xhttp-reality-mux",
@@ -266,39 +266,24 @@ func TestCombinedLayers(t *testing.T) {
 			check:  cbMuxXHTTPCheck,
 		},
 		{
-			name:     "trojan-xhttp-tls-mux",
-			protocol: "trojan",
+			name:     "vmess-xhttp-tls-mux",
+			protocol: "vmess",
 			stream:   trXHTTPServer(trTLSServer, ""),
-			client:   trojan + "network: xhttp\nxhttp-opts: {path: /xh, mode: stream-up}\n" + mux,
+			client:   "type: vmess\nalterId: 0\ncipher: auto\n" + tls + "network: xhttp\nxhttp-opts: {path: /xh, mode: stream-up}\n" + mux,
 			check:    cbMuxXHTTPCheck,
 		},
 		{
-			name:     "ss-stream-settings-xhttp-tls-mux",
-			protocol: "shadowsocks",
-			stream:   trXHTTPServer(trTLSServer, ""),
-			client: "type: ss\ncipher: aes-128-gcm\npassword: %UUID%\n" +
-				"stream-settings: {network: xhttp, tls: true, servername: example.org, skip-cert-verify: true, xhttp-opts: {path: /xh}}\n" +
-				"mux: {enabled: true}\n",
-			check: func(t *testing.T, x *xray, proxy C.Proxy, tg targets) {
-				checkTCP(t, proxy, tg)
-				checkTLS(t, proxy, tg)
-				x.waitFor(t, "two TCP connections outside Mux.Cool", func() bool { return cbPastMux(x, cbDirect) >= 2 })
-				require.Equal(t, 0, carriers(x), "TCP must not go into Mux.Cool on XHTTP")
-			},
+			name:   "vless-grpc-tls-mux",
+			stream: `"network":"grpc","grpcSettings":{"serviceName":"gun"},` + trTLSServer,
+			client: "type: vless\n" + tls + "network: grpc\ngrpc-opts: {grpc-service-name: gun}\n" + mux,
+			check:  cbMuxCheck,
 		},
 		{
-			name:     "trojan-grpc-tls-mux",
-			protocol: "trojan",
-			stream:   `"network":"grpc","grpcSettings":{"serviceName":"gun"},` + trTLSServer,
-			client:   trojan + "network: grpc\ngrpc-opts: {grpc-service-name: gun}\n" + mux,
-			check:    cbMuxCheck,
-		},
-		{
-			name:     "ss-stream-settings-httpupgrade-tls-mux",
-			protocol: "shadowsocks",
+			name:     "vmess-httpupgrade-tls-mux",
+			protocol: "vmess",
 			stream:   `"network":"httpupgrade","httpupgradeSettings":{"path":"/up"},` + trTLSServer,
-			client: "type: ss\ncipher: aes-128-gcm\npassword: %UUID%\n" +
-				"stream-settings: {network: httpupgrade, tls: true, servername: example.org, skip-cert-verify: true, ws-opts: {path: /up}}\n" + mux,
+			client: "type: vmess\nalterId: 0\ncipher: auto\n" + tls +
+				"network: ws\nws-opts: {path: /up, v2ray-http-upgrade: true}\n" + mux,
 			check: cbMuxCheck,
 		},
 		{
@@ -434,7 +419,7 @@ func TestCombinedChecks(t *testing.T) {
 	}
 }
 
-// TestCombinedMaskUnderREALITYCrashesXray records what Xray-core v26.11.9
+// TestCombinedMaskUnderREALITYCrashesXray records what Xray-core v26.12.22
 // does with a TCP mask under REALITY: its REALITY server asks the connection
 // for CloseWrite, the connection of xmc and of header-custom has none, and
 // the first client brings the whole server down. sudoku has the method and
