@@ -9,6 +9,7 @@ import (
 	_ "github.com/metacubex/mihomo/transport/finalmask/realm"
 	_ "github.com/metacubex/mihomo/transport/finalmask/salamander"
 	_ "github.com/metacubex/mihomo/transport/finalmask/sudoku"
+	_ "github.com/metacubex/mihomo/transport/finalmask/turn"
 	_ "github.com/metacubex/mihomo/transport/finalmask/udphop"
 	_ "github.com/metacubex/mihomo/transport/finalmask/xdns"
 	_ "github.com/metacubex/mihomo/transport/finalmask/xicmp"
