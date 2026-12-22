@@ -76,7 +76,7 @@ func TestFinalmaskRealm(t *testing.T) {
 	t.Run("hysteria", func(t *testing.T) {
 		rendezvous := fmStartRendezvous(t, token)
 		x := startXray(t, fmHysteriaInbound(freePort(t), realm(rendezvous, "home")))
-		x.waitCount(t, "[realm]", 1)
+		x.waitCount(t, " registered", 1)
 		proxy := fmHysteria(t, freePort(t), nil, realm(rendezvous, "home"))
 		checkTCP(t, proxy, tg)
 		checkUDP(t, proxy, tg)
@@ -86,7 +86,7 @@ func TestFinalmaskRealm(t *testing.T) {
 	t.Run("hysteria2-realm-opts", func(t *testing.T) {
 		rendezvous := fmStartRendezvous(t, token)
 		x := startXray(t, fmHysteriaInbound(freePort(t), realm(rendezvous, "home")))
-		x.waitCount(t, "[realm]", 1)
+		x.waitCount(t, " registered", 1)
 		proxy := fmHysteria(t, freePort(t), obj{"realm-opts": obj{
 			"enable": true, "server-url": "http://" + loopback(rendezvous).String(),
 			"token": token, "realm-id": "home", "stun-servers": []string{stun},
@@ -99,7 +99,7 @@ func TestFinalmaskRealm(t *testing.T) {
 		rendezvous := fmStartRendezvous(t, token)
 		salamander := fmMask("salamander", obj{"password": "obfs-password"})
 		x := startXray(t, fmHysteriaInbound(freePort(t), salamander, realm(rendezvous, "home")))
-		x.waitCount(t, "[realm]", 1)
+		x.waitCount(t, " registered", 1)
 		proxy := fmHysteria(t, freePort(t), nil, salamander, realm(rendezvous, "home"))
 		checkTCP(t, proxy, tg)
 	})
@@ -107,7 +107,7 @@ func TestFinalmaskRealm(t *testing.T) {
 	t.Run("unknown-realm", func(t *testing.T) {
 		rendezvous := fmStartRendezvous(t, token)
 		x := startXray(t, fmHysteriaInbound(freePort(t), realm(rendezvous, "home")))
-		x.waitCount(t, "[realm]", 1)
+		x.waitCount(t, " registered", 1)
 		fmCheckFails(t, fmHysteria(t, freePort(t), nil, realm(rendezvous, "office")), tg)
 	})
 }
