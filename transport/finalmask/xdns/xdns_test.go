@@ -90,7 +90,7 @@ func eventually(t *testing.T, condition func() bool, msg string) {
 func TestDomainCapacity(t *testing.T) {
 	// len-limit 255 leaves 255-15 bytes after "t.example.com": 3 labels of 63
 	// characters and one of 47, 236 characters of base32, 147 bytes.
-	d, err := newDomain(testDomain, 0, 0, nil, 0)
+	d, err := newDomain(testDomain, 0, 0, nil, 0, "")
 	require.NoError(t, err)
 	require.Equal(t, 147, d.cap)
 	require.Equal(t, 4096, d.limit())
@@ -108,7 +108,7 @@ func TestDomainCapacity(t *testing.T) {
 	require.Equal(t, bytes.Repeat([]byte{0xA5}, d.cap), d.decode(name))
 
 	// 100-15 bytes: 4 labels of 20 characters, 80 characters, 50 bytes
-	d, err = newDomain(testDomain, 100, 20, nil, 0)
+	d, err = newDomain(testDomain, 100, 20, nil, 0, "")
 	require.NoError(t, err)
 	require.Equal(t, 50, d.cap)
 	name = d.encode(make([]byte, d.cap))
@@ -126,6 +126,61 @@ func TestDomainCapacity(t *testing.T) {
 	require.False(t, d.contains(dnsmessage.MustNewName("t.example.com.")), "the domain itself carries nothing")
 	require.Nil(t, d.decode(dnsmessage.MustNewName("mfrgg.t.example.org.")))
 	require.Nil(t, d.decode(dnsmessage.MustNewName("m!rgg.t.example.com.")))
+}
+
+func TestAlphabet(t *testing.T) {
+	data := randomBytes(100)
+	d, err := newDomain(testDomain, 0, 0, nil, 0, "")
+	require.NoError(t, err)
+	standard := d.encode(data)
+	// base32hex, given in upper case, and one in no order
+	for _, alphabet := range []string{"0123456789ABCDEFGHIJKLMNOPQRSTUV", "v9u8t0s1rqponmlkjihgfedcba765432"} {
+		d, err := newDomain(testDomain, 0, 0, nil, 0, alphabet)
+		require.NoError(t, err)
+		name := d.encode(data)
+		require.Equal(t, standard.Length, name.Length)
+		for i := range int(name.Length - d.name.Length) {
+			if c := standard.Data[i]; c != '.' {
+				index := strings.IndexByte(defaultAlphabet, c)
+				require.Equal(t, strings.ToLower(alphabet)[index], name.Data[i])
+			}
+		}
+		require.Equal(t, data, d.decode(name))
+		require.Equal(t, data, d.decode(dnsmessage.MustNewName(strings.ToUpper(name.String()))))
+	}
+}
+
+// Names go out the way Xray-core v26.12.22 has them: in ASCII and without the
+// dots around them.
+func TestDomainName(t *testing.T) {
+	for name, want := range map[string]string{
+		"t.example.com.": "t.example.com.",
+		".t.example.com": "t.example.com.",
+		"т.пример.рф":    "xn--r1a.xn--e1afmkfd.xn--p1ai.",
+	} {
+		d, err := newDomain(name, 0, 0, nil, 0, "")
+		require.NoError(t, err, name)
+		require.Equal(t, want, d.name.String())
+	}
+}
+
+// Xray-core v26.12.22 drops a piece of a datagram that carries nothing.
+func TestNoPieceIsEmpty(t *testing.T) {
+	server := newTestServer(t, testDomain)
+	pc := dial(t, settings(nil, server.listenUDP(t)))
+	size := server.domains[0].fragmentCap()
+	for _, n := range []int{1, size + fragmentHeader, size + fragmentHeader + 1, 2 * size, 2*size + 1, 3 * size} {
+		_, err := pc.WriteTo(randomBytes(n), nil)
+		require.NoError(t, err)
+	}
+	eventually(t, func() bool { return len(server.seen(false)) == 1+1+2+2+3+3 }, "every query arrives")
+	for _, q := range server.seen(false) {
+		header := queryHeader
+		if q.data[8]&flagFragment == flagFragment {
+			header += fragmentHeader
+		}
+		require.Greater(t, len(q.data), header)
+	}
 }
 
 func TestSettings(t *testing.T) {
@@ -147,7 +202,6 @@ func TestSettings(t *testing.T) {
 		"extra-poll 4":       {"domains": domains, "resolvers": resolvers, "extra-poll": 4},
 		"extra-poll -1":      {"domains": domains, "resolvers": resolvers, "extraPoll": -1},
 		"empty label":        {"resolvers": resolvers, "domains": []any{map[string]any{"names": []any{"t..example.com"}}}},
-		"trailing dot":       {"resolvers": resolvers, "domains": []any{map[string]any{"names": []any{"t.example.com."}}}},
 		"empty name":         {"resolvers": resolvers, "domains": []any{map[string]any{"names": []any{""}}}},
 		"label of 64":        {"resolvers": resolvers, "domains": []any{map[string]any{"names": []any{strings.Repeat("a", 64) + ".com"}}}},
 		"len-limit 256":      {"resolvers": resolvers, "domains": domain("len-limit", 256)},
@@ -157,6 +211,11 @@ func TestSettings(t *testing.T) {
 		"capacity below 17":  {"resolvers": resolvers, "domains": domain("len-limit", 43)},
 		"type MX":            {"resolvers": resolvers, "domains": domain("types", []any{16, 15})},
 		"edns0 511":          {"resolvers": resolvers, "domains": domain("edns0", 511)},
+		"alphabet of 31":     {"resolvers": resolvers, "domains": domain("alphabet", "abcdefghijklmnopqrstuvwxyz23456")},
+		"alphabet of 33":     {"resolvers": resolvers, "domains": domain("alphabet", "abcdefghijklmnopqrstuvwxyz2345678")},
+		"alphabet twice":     {"resolvers": resolvers, "domains": domain("alphabet", "abcdefghijklmnopqrstuvwxyz23456A")},
+		"alphabet dash":      {"resolvers": resolvers, "domains": domain("alphabet", "abcdefghijklmnopqrstuvwxyz23456-")},
+		"alphabet unicode":   {"resolvers": resolvers, "domains": domain("alphabet", "abcdefghijklmnopqrstuvwxyz2345я")},
 		"edns0 4097":         {"resolvers": resolvers, "domains": domain("edns0", 4097)},
 		"scheme":             resolver("tls://192.0.2.53", "worker", 1),
 		"no host":            resolver("udp://:53", "worker", 1),
@@ -386,7 +445,7 @@ func TestDatagramTooLarge(t *testing.T) {
 
 // The answers, as Xray-core's server builds them.
 func TestResponsePayload(t *testing.T) {
-	d, err := newDomain(testDomain, 0, 0, []int{1, 5, 16, 28}, 0)
+	d, err := newDomain(testDomain, 0, 0, []int{1, 5, 16, 28}, 0, "")
 	require.NoError(t, err)
 	question := func(qtype dnsmessage.Type) dnsmessage.Question {
 		return dnsmessage.Question{Name: d.encode([]byte("some query")), Type: qtype, Class: dnsmessage.ClassINET}
