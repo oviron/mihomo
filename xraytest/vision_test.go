@@ -10,23 +10,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// splitRecordConn cuts the first TLS application data record written to it in
-// two writes, the first one 13 bytes long.
+// splitRecordConn cuts the end of the TLS handshake in two writes: the client
+// sends ChangeCipherSpec, 6 bytes, and Finished, the first application data
+// record, together, and the first write ends 13 bytes into that record.
 type splitRecordConn struct {
 	net.Conn
 	done bool
 }
 
 func (c *splitRecordConn) Write(p []byte) (int, error) {
-	if c.done || len(p) <= 13 || p[0] != 0x17 || p[1] != 3 || p[2] != 3 {
+	const cut = 6 + 13
+	if c.done || len(p) <= cut || p[0] != 0x14 || p[1] != 3 || p[2] != 3 {
 		return c.Conn.Write(p)
 	}
 	c.done = true
-	if _, err := c.Conn.Write(p[:13]); err != nil {
+	if _, err := c.Conn.Write(p[:cut]); err != nil {
 		return 0, err
 	}
-	n, err := c.Conn.Write(p[13:])
-	return 13 + n, err
+	n, err := c.Conn.Write(p[cut:])
+	return cut + n, err
 }
 
 // TestVlessVisionTestseed checks the "testseed" option of the client: the
@@ -109,21 +111,22 @@ func TestVlessVisionTestseed(t *testing.T) {
 		echoRoundTrip(t, tlsConn, 1<<20)
 		checkVisionDirect(t, x)
 
-		// The cut record must stay inside the padding phase. Leaving it there
-		// would put the rest of the record on the wire without a record header.
+		// The cut record must stay inside the padding phase, which ends with the
+		// rest of it. Ending the phase on the cut would put the rest of the record
+		// on the wire without a record header.
 		var cut, direct *visionBlock
 		for _, b := range visionClientBlocks(x) { // checkVisionDirect waited for the log
 			b := b
-			if b.content == 13 && cut == nil {
+			if b.content == 19 && cut == nil {
 				cut = &b
 			}
 			if b.command == 2 && direct == nil {
 				direct = &b
 			}
 		}
-		require.NotNil(t, cut, "the 13 byte piece of the cut record")
+		require.NotNil(t, cut, "the first piece of the cut record")
 		require.Equal(t, 0, cut.command)
 		require.NotNil(t, direct)
-		require.NotEqual(t, 13, direct.content)
+		require.Equal(t, 45, direct.content, "the rest of the record")
 	})
 }
