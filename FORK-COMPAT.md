@@ -98,6 +98,19 @@ Picked with their authors, each commit names its pull request:
   expired starts a new window and counts as its first failure.
 - MetaCubeX/mihomo#3585: a runtime `dialer-proxy` cycle fails instead of
   recursing.
+- MetaCubeX/mihomo#3593: a group no longer holds its failure lock through a
+  health check, and its failure counter has no data race.
+- MetaCubeX/mihomo#3108: with `authentication` the SOCKS5 inbound relays UDP
+  only for a client with a live UDP ASSOCIATE, applies `lan-allowed-ips` and
+  `lan-disallowed-ips` to it, and `IN-USER` rules match its UDP. Here the
+  association also belongs to one listener and is registered before the reply.
+  Datagrams carry no user: of several users behind one address the last one to
+  associate counts.
+- MetaCubeX/mihomo#3087: UDP from one client socket to several tunnel
+  listeners is kept apart, here also in the XUDP GlobalID.
+- MetaCubeX/mihomo#2836: the check of `geosite.dat` and `geoip.dat` no longer
+  loads the `cn` lists and leaves them in memory. Here it also decodes the
+  entries, so a broken download does not replace a working database.
 
 ## Tests
 
