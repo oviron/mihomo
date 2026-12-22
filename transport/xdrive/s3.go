@@ -33,7 +33,6 @@ type s3Storage struct {
 	region               string
 	accessKey, secretKey string
 	token                string
-	backoff              time.Duration
 }
 
 func s3Region(region string) string {
@@ -51,6 +50,9 @@ func validateS3Config(c *Config) error {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
 		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
 		return errors.New("S3 endpoint must be an http(s) URL without credentials, query or fragment")
+	}
+	if host, err := httpguts.PunycodeHostPort(u.Host); err != nil || !httpguts.ValidHostHeader(host) {
+		return errors.New("invalid S3 endpoint host")
 	}
 	if !httpguts.ValidHeaderFieldValue(c.S3.Region) || strings.ContainsAny(c.S3.Region, "/, \t") {
 		return errors.New("invalid S3 signing region")
@@ -108,6 +110,7 @@ func newS3Storage(c *Config) (Storage, error) {
 		return nil, errors.New("xdrive: no HTTP client for S3")
 	}
 	base, _ := url.Parse(c.S3.Endpoint)
+	base.Host, _ = httpguts.PunycodeHostPort(base.Host) // what is sent and signed
 	// Encode the endpoint prefix for SigV4 without turning escaped slashes into separators.
 	segments := strings.Split(base.EscapedPath(), "/")
 	for i, segment := range segments {
@@ -137,7 +140,6 @@ func newS3Storage(c *Config) (Storage, error) {
 		region:    s3Region(c.S3.Region),
 		accessKey: c.Secrets[0],
 		secretKey: c.Secrets[1],
-		backoff:   200 * time.Millisecond,
 	}
 	if len(c.Secrets) == 3 {
 		s.token = c.Secrets[2]
@@ -227,33 +229,31 @@ func (s *s3Storage) objectKey(name string) (string, error) {
 	return key, nil
 }
 
+// limit bounds the body of a successful answer.
 // Retries use fresh signatures and hold a concurrency slot until the response body is read.
-func (s *s3Storage) do(ctx context.Context, method, key string, query url.Values, body []byte) (int, []byte, error) {
+func (s *s3Storage) do(ctx context.Context, method, key string, query url.Values, body []byte, limit int64) (int, []byte, error) {
 	payloadHash := s3Hash(body)
-	backoff := s.backoff
+	backoff := serviceInitialBackoff
 	var lastErr error
 	var retryAfter time.Duration
 	for attempt := 0; attempt < serviceMaxAttempts; attempt++ {
 		if attempt > 0 {
 			delay := jitter(backoff)
-			if retryAfter > delay {
-				delay = retryAfter
-			}
-			timer := time.NewTimer(minDuration(delay, serviceMaxBackoff))
+			timer := time.NewTimer(min(max(delay, retryAfter), serviceMaxBackoff))
 			select {
 			case <-ctx.Done():
 				timer.Stop()
 				return 0, nil, ctx.Err()
 			case <-timer.C:
 			}
-			backoff = minDuration(backoff*2, serviceMaxBackoff)
+			backoff = min(backoff*2, serviceMaxBackoff)
 		}
 		select {
 		case s.inflight <- struct{}{}:
 		case <-ctx.Done():
 			return 0, nil, ctx.Err()
 		}
-		status, payload, after, err := s.attempt(ctx, method, key, query, body, payloadHash)
+		status, payload, after, err := s.attempt(ctx, method, key, query, body, payloadHash, limit)
 		<-s.inflight
 		if ctx.Err() != nil {
 			return 0, nil, ctx.Err()
@@ -283,7 +283,7 @@ func retryS3Error(err error) bool {
 		errors.As(err, &op) || errors.As(err, &network) && network.Timeout()
 }
 
-func (s *s3Storage) attempt(ctx context.Context, method, key string, query url.Values, body []byte, hash string) (int, []byte, time.Duration, error) {
+func (s *s3Storage) attempt(ctx context.Context, method, key string, query url.Values, body []byte, hash string, limit int64) (int, []byte, time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, method, s.target(key, query), bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, 0, errors.New("failed to build S3 request")
@@ -301,23 +301,19 @@ func (s *s3Storage) attempt(ctx context.Context, method, key string, query url.V
 		return 0, nil, 0, fmt.Errorf("S3 request failed: %w", err)
 	}
 	defer resp.Body.Close()
-	limit := int64(maxSegmentBytes)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		limit = 64 << 10
+		limit = maxErrorResponse
 	}
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	payload, err := readLimited(resp.Body, limit)
 	if err != nil {
 		return resp.StatusCode, nil, 0, fmt.Errorf("failed to read S3 response (HTTP %d): %w", resp.StatusCode, err)
-	}
-	if int64(len(payload)) > limit {
-		return 0, nil, 0, errors.New("S3 response exceeds size limit")
 	}
 	var after time.Duration
 	if raw := resp.Header.Get("Retry-After"); raw != "" {
 		if seconds, err := strconv.ParseInt(raw, 10, 32); err == nil && seconds > 0 {
-			after = minDuration(time.Duration(seconds)*time.Second, serviceMaxBackoff)
+			after = min(time.Duration(seconds)*time.Second, serviceMaxBackoff)
 		} else if at, err := http.ParseTime(raw); err == nil && time.Until(at) > 0 {
-			after = minDuration(time.Until(at), serviceMaxBackoff)
+			after = min(time.Until(at), serviceMaxBackoff)
 		}
 	}
 	return resp.StatusCode, payload, after, nil
@@ -354,7 +350,7 @@ func (s *s3Storage) Put(ctx context.Context, name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	status, payload, err := s.do(ctx, http.MethodPut, key, nil, data)
+	status, payload, err := s.do(ctx, http.MethodPut, key, nil, data, maxMetadataResponse)
 	if err != nil {
 		return err
 	}
@@ -364,12 +360,12 @@ func (s *s3Storage) Put(ctx context.Context, name string, data []byte) error {
 	return nil
 }
 
-func (s *s3Storage) Get(ctx context.Context, name string) ([]byte, error) {
+func (s *s3Storage) Get(ctx context.Context, name string, limit int64) ([]byte, error) {
 	key, err := s.objectKey(name)
 	if err != nil {
 		return nil, err
 	}
-	status, payload, err := s.do(ctx, http.MethodGet, key, nil, nil)
+	status, payload, err := s.do(ctx, http.MethodGet, key, nil, nil, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +393,7 @@ func (s *s3Storage) list(ctx context.Context, prefix, delimiter string, visit fu
 	}
 	seen := make(map[string]bool)
 	for {
-		status, payload, err := s.do(ctx, http.MethodGet, "", query, nil)
+		status, payload, err := s.do(ctx, http.MethodGet, "", query, nil, maxListResponse)
 		if err != nil {
 			return err
 		}
@@ -408,7 +404,6 @@ func (s *s3Storage) list(ctx context.Context, prefix, delimiter string, visit fu
 		if err := xml.Unmarshal(payload, &page); err != nil {
 			return errors.New("invalid S3 list response")
 		}
-		// Validate all keys before deleting any objects.
 		for _, item := range page.Contents {
 			if !strings.HasPrefix(item.Key, prefix) {
 				return errors.New("S3 returned an object outside the requested prefix")
@@ -461,34 +456,4 @@ func (s *s3Storage) List(ctx context.Context, prefix string) ([]Entry, error) {
 		return nil
 	})
 	return entries, err
-}
-
-func (s *s3Storage) deleteObject(ctx context.Context, key string) error {
-	status, payload, err := s.do(ctx, http.MethodDelete, key, nil, nil)
-	if err != nil {
-		return err
-	}
-	if status != http.StatusNoContent && status != http.StatusOK && !s3Missing(status, payload) {
-		return s3ResponseError("DELETE", status, payload)
-	}
-	return nil
-}
-
-// The trailing "/" prevents deleting streams/abcd when removing streams/abc.
-func (s *s3Storage) Delete(ctx context.Context, name string) error {
-	key, err := s.objectKey(name)
-	if err != nil {
-		return err
-	}
-	if err := s.deleteObject(ctx, key); err != nil {
-		return err
-	}
-	return s.list(ctx, key+"/", "", func(page *s3ListPage) error {
-		for _, item := range page.Contents {
-			if err := s.deleteObject(ctx, item.Key); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }
