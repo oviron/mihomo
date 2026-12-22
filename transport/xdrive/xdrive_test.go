@@ -15,7 +15,7 @@ import (
 )
 
 // A session of the client against the other end of the same storage: what one
-// side writes the other reads, in order, and nothing is left behind.
+// side writes the other reads, in order.
 func TestSessionOverLocalStorage(t *testing.T) {
 	folder := t.TempDir()
 	client, err := NewClient(Config{Service: "local", RemoteFolder: folder, SegmentBytes: 4096, PollIntervalMs: 5})
@@ -45,20 +45,14 @@ func TestSessionOverLocalStorage(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, bytes.Equal(data, got))
 
-	// the reader deletes what it has read, in the background, while the
-	// session is open
-	uplink := filepath.Join(folder, streamsDir, id, uplinkDir)
-	left, err := os.ReadDir(uplink)
-	require.NoError(t, err)
-	for i := 0; i < 300 && len(left) > 0; i++ {
-		time.Sleep(10 * time.Millisecond)
-		left, _ = os.ReadDir(uplink)
-	}
-	assert.Empty(t, left)
-
 	_, err = server.Write([]byte("answer"))
 	require.NoError(t, err)
 	require.NoError(t, server.Close())
+
+	// deleting is up to the server
+	left, err := os.ReadDir(filepath.Join(folder, streamsDir, id, uplinkDir))
+	require.NoError(t, err)
+	assert.Len(t, left, 100_000/4096+2)
 }
 
 func cutLast(s string, sep byte) (string, string, bool) {
@@ -107,40 +101,85 @@ func (s *slowStorage) Put(ctx context.Context, name string, data []byte) error {
 	}
 }
 
-// A writer faster than the storage is held back, and the end of the session
-// lets it go.
+// A writer faster than the storage is held back: it has a segment on its way
+// for each upload and one in the buffer. A deadline, Close or the end of the
+// session lets it go.
 func TestWriterIsHeldBack(t *testing.T) {
-	storage, err := newLocalStorage(t.TempDir())
-	require.NoError(t, err)
-	slow := &slowStorage{Storage: storage, release: make(chan struct{})}
-	p := paramsFromConfig(&Config{SegmentBytes: 1024, Concurrency: 2})
-	ctx, cancel := context.WithCancel(context.Background())
-	w := newWALWriter(ctx, slow, "streams/x/c2s", p)
-
-	wrote := make(chan int, 1)
-	go func() {
-		n := 0
-		for {
-			if _, err := w.Write(make([]byte, 1024)); err != nil {
-				wrote <- n
-				return
-			}
-			n++
-		}
-	}()
-	time.Sleep(200 * time.Millisecond)
-	w.mu.Lock()
-	pending := w.pending
-	w.mu.Unlock()
-	assert.Equal(t, maxPendingSegments*p.concurrency, pending)
-
-	cancel()
-	select {
-	case n := <-wrote:
-		assert.LessOrEqual(t, n, maxPendingSegments*p.concurrency+1)
-	case <-time.After(3 * time.Second):
-		t.Fatal("the writer was not let go")
+	const taken = 1024 * (2 + 1)
+	start := func(t *testing.T) (*Conn, context.CancelFunc) {
+		storage, err := newLocalStorage(t.TempDir())
+		require.NoError(t, err)
+		slow := &slowStorage{Storage: storage, release: make(chan struct{})}
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		return newConn(ctx, slow, "streams/x/c2s", "streams/x/s2c", paramsFromConfig(&Config{SegmentBytes: 1024, Concurrency: 2})), cancel
 	}
+	for name, test := range map[string]struct {
+		release func(*Conn, context.CancelFunc)
+		want    error
+	}{
+		"deadline": {func(c *Conn, _ context.CancelFunc) { _ = c.SetWriteDeadline(time.Now()) }, os.ErrDeadlineExceeded},
+		"close":    {func(c *Conn, _ context.CancelFunc) { go c.Close() }, io.ErrClosedPipe},
+		"session":  {func(_ *Conn, cancel context.CancelFunc) { cancel() }, context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn, cancel := start(t)
+			type result struct {
+				n   int
+				err error
+			}
+			wrote := make(chan result, 1)
+			go func() {
+				n, err := conn.Write(make([]byte, 10*1024))
+				wrote <- result{n, err}
+			}()
+			select {
+			case <-wrote:
+				t.Fatal("the writer was not held back")
+			case <-time.After(200 * time.Millisecond):
+			}
+			test.release(conn, cancel)
+			select {
+			case got := <-wrote:
+				assert.Equal(t, taken, got.n)
+				assert.ErrorIs(t, got.err, test.want)
+			case <-time.After(3 * time.Second):
+				t.Fatal("the writer was not let go")
+			}
+		})
+	}
+}
+
+// A deadline set, or Close called, during a Read ends it.
+func TestReadIsLetGo(t *testing.T) {
+	client, err := NewClient(Config{Service: "local", RemoteFolder: t.TempDir()})
+	require.NoError(t, err)
+	defer client.Close()
+	conn, err := client.Dial(context.Background())
+	require.NoError(t, err)
+	read := make(chan error, 1)
+	wait := func(want error) {
+		t.Helper()
+		go func() {
+			_, err := conn.Read(make([]byte, 1))
+			read <- err
+		}()
+		time.Sleep(50 * time.Millisecond)
+		if want == os.ErrDeadlineExceeded {
+			_ = conn.SetReadDeadline(time.Now())
+		} else {
+			_ = conn.Close()
+		}
+		select {
+		case err := <-read:
+			require.ErrorIs(t, err, want)
+		case <-time.After(3 * time.Second):
+			t.Fatal("Read did not end")
+		}
+	}
+	wait(os.ErrDeadlineExceeded)
+	require.NoError(t, conn.SetReadDeadline(time.Time{}))
+	wait(io.ErrClosedPipe)
 }
 
 // Close of the client ends its sessions.

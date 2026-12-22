@@ -5,14 +5,19 @@
 //
 // A session is announced by an empty object sessions/<unix nanos>-<id>. The
 // client then writes numbered segments to streams/<id>/c2s and reads those the
-// server writes to streams/<id>/s2c, each side deleting what it has read:
+// server writes to streams/<id>/s2c:
 //
-//	streams/<id>/c2s/000000000.seg   a segment
-//	streams/<id>/c2s/000000007.end   no more segments
-//	streams/<id>/c2s/000000003.err   segment 3 could not be stored
+//	streams/<id>/c2s/000000000.seg      a segment
+//	streams/<id>/c2s/000000000.commit   its length and hash, template service only
+//	streams/<id>/c2s/000000007.end      no more segments
+//	streams/<id>/c2s/000000003.err      segment 3 could not be stored
+//
+// Only the server deletes: the announcement, the segments it has read, and all
+// of streams/<id> some time after the session ended.
 //
 // Nothing here encrypts or authenticates the stream, the proxy protocol has to:
-// Xray-core accepts only VLESS with its encryption over this transport. The
+// Xray-core accepts only VLESS with its encryption over this transport, and in
+// it only Mux.Cool and reverse proxy connections. The
 // slot rings Xray-core uses on Google Drive are not implemented; that backend
 // is not either.
 package xdrive
@@ -36,19 +41,17 @@ const (
 
 var errNotFound = errors.New("object not found")
 
-// Entry is an object in a listing. Inline holds its content when the storage
-// returned it with the listing.
+// Entry is an object in a listing.
 type Entry struct {
-	Name   string
-	Inline []byte
+	Name string
 }
 
 // Storage is where the objects of the sessions live. List returns the names
-// right under prefix, without it.
+// right under prefix, without it. Get fails for an object longer than limit and
+// returns errNotFound for one that does not exist.
 type Storage interface {
 	Put(ctx context.Context, name string, data []byte) error
-	Get(ctx context.Context, name string) ([]byte, error)
-	Delete(ctx context.Context, name string) error
+	Get(ctx context.Context, name string, limit int64) ([]byte, error)
 	List(ctx context.Context, prefix string) ([]Entry, error)
 	Close() error
 }
