@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// The record length bounds are those of Xray-core v26.11.9.
+// The record length bounds are those of Xray-core v26.12.22.
 func TestDecodeHeaderBounds(t *testing.T) {
 	header := func(l int) []byte { return []byte{23, 3, 3, byte(l >> 8), byte(l)} }
 	for _, l := range []int{17, 8192 + 16, 16640} {
