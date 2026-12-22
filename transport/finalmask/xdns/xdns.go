@@ -15,6 +15,7 @@
 //	          edns0: 1232       # UDP payload size to announce, 0 (none) or 512-4096
 //	          len-limit: 255    # longest query name on the wire
 //	          label-limit: 63   # longest label that carries data
+//	          alphabet: ""      # 32 letters and digits instead of a-z2-7
 //	      resolvers:
 //	        - addrs: [192.0.2.1, "tcp://192.0.2.2:53", "https://dns.example/dns-query"]
 //	          worker: 32        # concurrent requests of a DNS over HTTPS resolver
@@ -86,6 +87,9 @@ type DomainOptions struct {
 	// EDNS0 is the UDP payload size announced in the queries, 512 to 4096.
 	// With 0 the queries have no EDNS and the answers stay within 512 bytes.
 	EDNS0 int `mask:"edns0,omitempty"`
+	// Alphabet replaces the 32 characters of base32, "a-z2-7" by default, with
+	// other letters and digits. It has to be the one of the server.
+	Alphabet string `mask:"alphabet,omitempty"`
 }
 
 // ResolverOptions describe resolvers to send the queries through.
@@ -169,7 +173,7 @@ func New(settings map[string]any) (*Mask, error) {
 	m := &Mask{extraPoll: options.ExtraPoll}
 	for _, o := range options.Domains {
 		for _, name := range o.Names {
-			d, err := newDomain(name, o.LenLimit, o.LabelLimit, o.Types, o.EDNS0)
+			d, err := newDomain(name, o.LenLimit, o.LabelLimit, o.Types, o.EDNS0, o.Alphabet)
 			if err != nil {
 				return nil, fmt.Errorf("domain %q: %w", name, err)
 			}

@@ -1,6 +1,7 @@
 package xdns
 
 import (
+	"bytes"
 	"encoding/base32"
 	"errors"
 	"fmt"
@@ -12,8 +13,31 @@ import (
 )
 
 // The name of a query is base32 text without padding, lower case, cut into
-// labels, followed by the domain.
-var base32Encoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+// labels, followed by the domain. A domain may have an alphabet of its own.
+const defaultAlphabet = "abcdefghijklmnopqrstuvwxyz234567"
+
+// newEncoding checks an alphabet: 32 different letters and digits. The case
+// of letters does not count, names have none.
+func newEncoding(alphabet string) (*base32.Encoding, error) {
+	if alphabet == "" {
+		alphabet = defaultAlphabet
+	}
+	if len(alphabet) != 32 {
+		return nil, fmt.Errorf("alphabet must be 32 characters long, not %d", len(alphabet))
+	}
+	chars := make([]byte, 0, 32)
+	for i := range len(alphabet) {
+		c := lower(alphabet[i])
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return nil, errors.New("alphabet must consist of letters and digits")
+		}
+		if bytes.IndexByte(chars, c) >= 0 {
+			return nil, fmt.Errorf("alphabet has %q twice", c)
+		}
+		chars = append(chars, c)
+	}
+	return base32.NewEncoding(string(chars)).WithPadding(base32.NoPadding), nil
+}
 
 // typeCodes are the record types a tunnel may use and the two bits that name
 // the type in the first byte of every query.
@@ -30,6 +54,7 @@ type domain struct {
 	labelLimit int
 	types      []dnsmessage.Type
 	edns0      uint16 // UDP payload size announced in the queries, 0 for no EDNS
+	encoding   *base32.Encoding
 
 	// cap is how many bytes fit into one query name.
 	cap int
@@ -37,7 +62,7 @@ type domain struct {
 
 // newDomain checks the settings of a domain. lenLimit bounds the query name
 // as it is on the wire, labelLimit the labels that carry data.
-func newDomain(name string, lenLimit, labelLimit int, types []int, edns0 int) (*domain, error) {
+func newDomain(name string, lenLimit, labelLimit int, types []int, edns0 int, alphabet string) (*domain, error) {
 	if strings.Contains(name, "..") {
 		return nil, errors.New("invalid domain")
 	}
@@ -66,13 +91,22 @@ func newDomain(name string, lenLimit, labelLimit int, types []int, edns0 int) (*
 	if edns0 != 0 && (edns0 < 512 || edns0 > 4096) {
 		return nil, errors.New("edns0 must be 0 or within 512-4096")
 	}
-	// The name has to be a valid internationalized one, but it goes out as
-	// it is written: this is what the server does with its own setting.
-	if _, err := idna.ToASCII(name); err != nil {
+	var err error
+	if d.encoding, err = newEncoding(alphabet); err != nil {
 		return nil, err
 	}
-	var err error
-	if d.name, err = dnsmessage.NewName(name + "."); err != nil {
+	// An internationalized name goes out in its ASCII form.
+	ascii, err := idna.ToASCII(name)
+	if err != nil {
+		return nil, err
+	}
+	ascii = strings.Trim(ascii, ".")
+	for _, label := range strings.Split(ascii, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return nil, errors.New("invalid domain")
+		}
+	}
+	if d.name, err = dnsmessage.NewName(ascii + "."); err != nil {
 		return nil, err
 	}
 
@@ -86,7 +120,7 @@ func newDomain(name string, lenLimit, labelLimit int, types []int, edns0 int) (*
 	if left := room % (labelLimit + 1); left > 1 {
 		chars += left - 1
 	}
-	d.cap = base32Encoding.DecodedLen(chars)
+	d.cap = d.encoding.DecodedLen(chars)
 	if d.cap < 17 {
 		return nil, fmt.Errorf("a query name carries %d bytes, need at least 17: the domain is too long for len-limit and label-limit", d.cap)
 	}
@@ -157,15 +191,15 @@ func (d *domain) hasType(t dnsmessage.Type) bool {
 // encode returns the name that carries data, at most cap bytes.
 func (d *domain) encode(data []byte) dnsmessage.Name {
 	var encoded [256]byte
-	text := encoded[:base32Encoding.EncodedLen(len(data))]
-	base32Encoding.Encode(text, data)
+	text := encoded[:d.encoding.EncodedLen(len(data))]
+	d.encoding.Encode(text, data)
 	var name dnsmessage.Name
 	b := name.Data[:0]
 	for i, c := range text {
 		if i > 0 && i%d.labelLimit == 0 {
 			b = append(b, '.')
 		}
-		b = append(b, lower(c))
+		b = append(b, c)
 	}
 	if len(text) > 0 {
 		b = append(b, '.')
@@ -183,15 +217,12 @@ func (d *domain) decode(name dnsmessage.Name) []byte {
 	}
 	var text []byte
 	for _, c := range name.Data[:name.Length-d.name.Length] {
-		if c >= 'a' && c <= 'z' {
-			c -= 'a' - 'A'
-		}
 		if c != '.' {
-			text = append(text, c)
+			text = append(text, lower(c))
 		}
 	}
-	data := make([]byte, base32Encoding.DecodedLen(len(text)))
-	n, err := base32Encoding.Decode(data, text)
+	data := make([]byte, d.encoding.DecodedLen(len(text)))
+	n, err := d.encoding.Decode(data, text)
 	if err != nil {
 		return nil
 	}
