@@ -2,6 +2,7 @@ package xmc
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
@@ -156,6 +157,39 @@ func (c *Conn) runHandshake() {
 func (c *Conn) login() error {
 	m, w := c.mask, &c.wire
 
+	var player profile
+	leave := func() {}
+	ctx := context.Background()
+	if m.account == nil {
+		player = m.profiles[mask.RandBetween(0, int64(len(m.profiles)))]
+	} else {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, handshakeTimeout)
+		defer cancel()
+		go func() { // Close ends the requests to the API
+			select {
+			case <-c.closed:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		// One login per account at a time. This and the login to the account
+		// come first: the server gives a client 30 seconds from its Handshake
+		// packet on.
+		select {
+		case m.account.turn <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		var once sync.Once
+		leave = func() { once.Do(func() { <-m.account.turn }) }
+		defer leave()
+		var err error
+		if player, err = m.account.currentPlayer(ctx, m.client); err != nil {
+			return fmt.Errorf("yggdrasil: %w", err)
+		}
+	}
+
 	host, port := "", defaultPort
 	if addr := c.conn.RemoteAddr(); addr != nil {
 		host, port = splitAddress(addr.String())
@@ -168,7 +202,6 @@ func (c *Conn) login() error {
 	}
 
 	// Login Start: the name and UUID of the player.
-	player := m.profiles[mask.RandBetween(0, int64(len(m.profiles)))]
 	if err := w.writePacket(idLoginStart, appendPrefixed(nil, player.username), player.uuid[:]); err != nil {
 		return fmt.Errorf("write login start: %w", err)
 	}
@@ -186,7 +219,7 @@ func (c *Conn) login() error {
 			if w.enc != nil {
 				return errors.New("a second encryption request")
 			}
-			err = c.answerEncryption(&request)
+			player, err = c.answerEncryption(ctx, &request, player)
 		case idSetCompression:
 			// a negative threshold leaves the compression off
 			if threshold := request.varint(); request.err == nil && threshold >= 0 {
@@ -217,7 +250,8 @@ func (c *Conn) login() error {
 			if w.enc == nil {
 				return errors.New("the server did not ask for encryption")
 			}
-			if err = c.checkLogin(&request, player); err != nil {
+			leave() // the server has asked the API
+			if err = c.checkLogin(ctx, &request, player); err != nil {
 				return err
 			}
 			if err = w.writePacket(idLoginAcknowledged); err != nil {
@@ -235,48 +269,73 @@ func (c *Conn) login() error {
 }
 
 // answerEncryption handles the Encryption Request: server ID, public key,
-// verify token, whether to authenticate with the session server.
-func (c *Conn) answerEncryption(request *fields) error {
+// verify token, whether to authenticate with the session server. It returns
+// the player, which an account may have changed.
+func (c *Conn) answerEncryption(ctx context.Context, request *fields, player profile) (profile, error) {
 	m, w := c.mask, &c.wire
-	_ = request.str() // the server ID, empty
+	serverID := request.str()
 	publicKey := request.bytes()
-	verifyToken := request.bytes()
-	_ = request.boolean() // the password stands in for the session server
+	token := append([]byte(nil), request.bytes()...)
+	authenticate := request.boolean()
 	if request.err != nil {
-		return request.err
+		return player, request.err
 	}
-	// The key is derived from the password: a server that has another
-	// password, or is not this mask at all, shows another key.
-	if !bytes.Equal(publicKey, m.key.der) {
-		return errors.New("server public key mismatch: the password differs from the server's")
+	var key *rsa.PublicKey
+	if m.account == nil {
+		// The key is derived from the password: a server that has another
+		// password, or is not this mask at all, shows another key.
+		if !bytes.Equal(publicKey, m.key.der) {
+			return player, errors.New("server public key mismatch: the password differs from the server's")
+		}
+		key = m.key.public
+		token = append(token, m.password...)
+	} else {
+		// Any key will do: the hash given to the API covers it.
+		if !authenticate {
+			return player, errors.New("the server does not ask for an account")
+		}
+		var err error
+		if key, err = parseRSAKey(publicKey); err != nil {
+			return player, fmt.Errorf("server public key: %w", err)
+		}
 	}
 
-	// Encryption Response: the session key, and the verify token with the
-	// password after it, each encrypted with the key of the server.
+	// Encryption Response: the session key, and the verify token, with the
+	// password after it if there is one, each encrypted with the key of the
+	// server.
 	secret := make([]byte, 16)
 	if _, err := rand.Read(secret); err != nil {
-		return err
+		return player, err
 	}
-	encryptedSecret, err := rsa.EncryptPKCS1v15(rand.Reader, m.key.public, secret)
+	encryptedSecret, err := rsa.EncryptPKCS1v15(rand.Reader, key, secret)
 	if err != nil {
-		return fmt.Errorf("encrypt shared secret: %w", err)
+		return player, fmt.Errorf("encrypt shared secret: %w", err)
 	}
-	token := append(append([]byte(nil), verifyToken...), m.password...)
-	encryptedToken, err := rsa.EncryptPKCS1v15(rand.Reader, m.key.public, token)
+	encryptedToken, err := rsa.EncryptPKCS1v15(rand.Reader, key, token)
 	if err != nil {
-		return fmt.Errorf("encrypt verify token: %w", err)
+		return player, fmt.Errorf("encrypt verify token: %w", err)
+	}
+	var hash string
+	if m.account != nil {
+		hash = joinHash(serverID, secret, publicKey)
 	}
 	err = w.writePacket(idEncryption, appendPrefixed(nil, string(encryptedSecret)), appendPrefixed(nil, string(encryptedToken)))
 	if err != nil {
-		return err
+		return player, err
 	}
-	return w.encrypt(secret)
+	if err = w.encrypt(secret); err != nil || m.account == nil {
+		return player, err
+	}
+	if player, err = m.account.join(ctx, m.client, hash); err != nil {
+		return player, fmt.Errorf("yggdrasil: %w", err)
+	}
+	return player, nil
 }
 
 // checkLogin reads the Login Success packet, the UUID and name of the player
 // and its properties, and compares it with the profile the client logged in
 // as. What follows the known fields is ignored: releases add to this packet.
-func (c *Conn) checkLogin(reply *fields, player profile) error {
+func (c *Conn) checkLogin(ctx context.Context, reply *fields, player profile) error {
 	var confirmed profile
 	copy(confirmed.uuid[:], reply.take(len(confirmed.uuid)))
 	confirmed.username = reply.str()
@@ -301,8 +360,17 @@ func (c *Conn) checkLogin(reply *fields, player profile) error {
 	if reply.err != nil {
 		return fmt.Errorf("read login success: %w", reply.err)
 	}
+	if c.mask.account != nil {
+		// the textures are only known from here, but the API signed them
+		player.texturesValue, player.texturesSignature = confirmed.texturesValue, confirmed.texturesSignature
+	}
 	if confirmed != player {
 		return errors.New("login profile mismatch")
+	}
+	if c.mask.account != nil {
+		if err := c.mask.account.checkTextures(ctx, c.mask.client, confirmed); err != nil {
+			return fmt.Errorf("yggdrasil: %w", err)
+		}
 	}
 	return nil
 }

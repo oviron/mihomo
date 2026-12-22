@@ -926,16 +926,19 @@ func TestDetectVersion(t *testing.T) {
 	}
 	require.Equal(t, []string{"127.0.0.1"}, asked(), "the answer is kept")
 	forgetProbes()
-	named := *m
-	named.hostname = "mc.example.org"
-	_, err = wrap(&named, address, 5*time.Second)
+	settings := testSettings("password", "player")
+	settings["hostname"] = "mc.example.org"
+	named, err := New(settings)
+	require.NoError(t, err)
+	_, err = wrap(named, address, 5*time.Second)
 	require.NoError(t, err)
 	require.Equal(t, []string{"127.0.0.1", "mc.example.org"}, asked())
 
 	// a configured version is not asked for
-	fixed := *m
-	fixed.version = &versions[0]
-	v, err := wrap(&fixed, address, 5*time.Second)
+	settings["protocol-version"] = 767
+	fixed, err := New(settings)
+	require.NoError(t, err)
+	v, err := wrap(fixed, address, 5*time.Second)
 	require.NoError(t, err)
 	require.Equal(t, versions[0], v)
 	require.Len(t, asked(), 2)
