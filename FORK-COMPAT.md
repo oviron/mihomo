@@ -26,9 +26,10 @@ set the XTLS Vision writer follows Xray-core:
   ClientHello (about 1.2–1.8 KB) visible. `[900, 500, 900, 256]` are Xray's
   defaults; raise the first and the third value above the ClientHello size to
   hide it completely;
-- the padding phase ends, and direct copy starts, only when the written data
-  consists of whole TLS records. Without the key a record that arrives cut in
-  two can start direct copy in the middle of the record.
+- the padding phase ends, and direct copy starts, on the boundary of a TLS
+  record, wherever the writes cut the records; what follows the boundary in
+  the same write goes out directly. Without the key a record that arrives cut
+  in two can start direct copy in the middle of the record.
 
 Fewer than four values mean Xray's defaults. Without the key nothing changes.
 
@@ -48,6 +49,16 @@ Fewer than four values mean Xray's defaults. Without the key nothing changes.
 
 ## Smaller fixes
 
+- VLESS `encryption` with 0-RTT keeps the expiry of its ticket on the wall
+  clock, like Xray-core 26.12.22. The monotonic clock stands still while a
+  device sleeps, so a phone went on using tickets the server had dropped and
+  the first connection after a sleep failed.
+- WebSocket and HTTPUpgrade over TLS with a Chrome fingerprint leave out ALPS:
+  Chrome sends that extension only next to `h2`, and these offer `http/1.1`
+  alone. The JA4 of such a connection changes with it.
+- A connection with a `client-fingerprint` sends full-size TLS records from
+  the start, as browsers do, REALITY included. The small records Go begins a
+  connection with gave it away.
 - Dependencies with known vulnerabilities on reachable code are raised:
   `golang.org/x/net` v0.64.0 (GO-2026-7051, GO-2026-6603, GO-2026-6610,
   GO-2026-6611, GO-2026-6612, GO-2026-6617), `github.com/gobwas/ws` v1.5.0
