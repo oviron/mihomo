@@ -7,7 +7,6 @@ import (
 	"net"
 
 	N "github.com/metacubex/mihomo/common/net"
-	"github.com/metacubex/mihomo/common/utils"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/transport/muxcool"
 
@@ -73,10 +72,7 @@ func (m *MuxCool) ListenPacketContext(ctx context.Context, metadata *C.Metadata)
 	if err := m.ProxyAdapter.ResolveUDP(ctx, metadata); err != nil {
 		return nil, err
 	}
-	var globalID [8]byte
-	if metadata.SourceValid() {
-		globalID = utils.GlobalID(metadata.SourceAddress())
-	}
+	globalID := xudpGlobalID(metadata)
 	pc, err := m.udp.ListenPacket(ctx, M.SocksaddrFromNet(metadata.UDPAddr()), globalID)
 	if err != nil {
 		return nil, fmt.Errorf("%s mux error: %w", m.Addr(), err)
