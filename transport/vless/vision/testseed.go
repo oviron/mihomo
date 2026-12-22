@@ -17,10 +17,10 @@ import (
 // a block shorter than [0] bytes that belongs to a TLS handshake is padded to
 // [2]..[2]+[1] bytes, any other block gets 0..[3] bytes of padding.
 //
-// Setting it makes the writer follow Xray-core v26.11.9 (proxy/proxy.go
+// Setting it makes the writer follow Xray-core v26.12.22 (proxy/proxy.go
 // VisionWriter) instead of the built-in behaviour: blocks of [0] bytes and
-// more are padded too, and the switch to direct copy happens only when the
-// written data ends on a TLS record boundary.
+// more are padded too, and the switch to direct copy happens on a TLS record
+// boundary, wherever the writes cut the records.
 type Testseed [4]uint32
 
 // DefaultTestseed is what Xray-core uses when "testseed" is not set.
@@ -122,23 +122,43 @@ func (vc *Conn) reshape(buffer *buf.Buffer) []*buf.Buffer {
 	return append(buffers, buffer)
 }
 
-// isCompleteRecords reports whether b consists of whole TLS application data
-// records and nothing else.
-func isCompleteRecords(b []byte) bool {
-	if len(b) == 0 {
-		return false
+const (
+	recordTypeChangeCipherSpec = 0x14
+	recordTypeHandshake        = 0x16
+	recordTypeApplicationData  = 0x17
+)
+
+// tlsRecordEnd walks b as TLS records, like the function of that name in
+// Xray-core. The first skip bytes finish a record of type typ that an earlier
+// write began. It returns the end of the last whole application data record (0
+// if there is none, or if b holds a part of a handshake record), how many
+// bytes of the last record are still to come (-1 if b is not TLS records or
+// ends inside a record header) and the type of that record.
+func tlsRecordEnd(b []byte, skip int, typ byte) (end int, remaining int, lastType byte) {
+	i := skip
+	handshake := skip > 0 && typ == recordTypeHandshake
+	if skip > 0 && typ == recordTypeApplicationData && skip <= len(b) {
+		end = skip
 	}
-	for len(b) > 0 {
-		if len(b) < 5 || !bytes.Equal(b[:3], tlsApplicationDataStart) {
-			return false
+	for i+5 <= len(b) {
+		typ = b[i]
+		if typ < recordTypeChangeCipherSpec || typ > recordTypeApplicationData || b[i+1] != 0x03 {
+			return 0, -1, 0
 		}
-		recordLen := int(binary.BigEndian.Uint16(b[3:]))
-		if recordLen == 0 || len(b) < 5+recordLen {
-			return false
+		handshake = handshake || typ == recordTypeHandshake
+		next := i + 5 + int(binary.BigEndian.Uint16(b[i+3:]))
+		if typ == recordTypeApplicationData && next <= len(b) {
+			end = next
 		}
-		b = b[5+recordLen:]
+		i = next
 	}
-	return true
+	if handshake {
+		end = 0
+	}
+	if i < len(b) {
+		return end, -1, 0
+	}
+	return end, i - len(b), typ
 }
 
 // writeBufferWithTestseed is the padding phase of Xray-core's VisionWriter.
@@ -150,14 +170,27 @@ func (vc *Conn) writeBufferWithTestseed(buffer *buf.Buffer) (err error) {
 	}
 
 	vc.FilterTLS(buffer.Bytes())
-	isComplete := isCompleteRecords(buffer.Bytes())
+	// Records can span writes: the padding ends on the last record boundary of
+	// this write, and what follows it is sent after the switch, unpadded.
+	skip := vc.recordRemaining
+	if skip < 0 {
+		skip = 0
+	}
+	var end int
+	end, vc.recordRemaining, vc.recordType = tlsRecordEnd(buffer.Bytes(), skip, vc.recordType)
+	isComplete := vc.isTLS && end > 0
+	var rest []byte
+	if isComplete && end < buffer.Len() {
+		rest = append(rest, buffer.From(end)...)
+		buffer.Truncate(end)
+	}
 	buffers := vc.reshape(buffer)
 	longPadding := vc.isTLS
 	switchToDirect := false
 	for i, buffer := range buffers {
 		command := commandPaddingContinue
 		last := i == len(buffers)-1
-		if vc.isTLS && buffer.Len() >= 6 && bytes.Equal(tlsApplicationDataStart, buffer.To(3)) && isComplete {
+		if isComplete {
 			if vc.enableXTLS {
 				switchToDirect = true
 			}
@@ -197,5 +230,8 @@ func (vc *Conn) writeBufferWithTestseed(buffer *buf.Buffer) (err error) {
 		vc.ExtendedWriter = N.NewExtendedWriter(vc.netConn)
 		log.Debugln("XTLS Vision direct write start")
 	}
-	return nil
+	if len(rest) > 0 {
+		_, err = vc.ExtendedWriter.Write(rest)
+	}
+	return err
 }

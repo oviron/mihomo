@@ -1,7 +1,9 @@
 package vision
 
 import (
+	"bytes"
 	"encoding/binary"
+	"net"
 	"testing"
 
 	"github.com/metacubex/mihomo/common/buf"
@@ -69,17 +71,39 @@ func record(payloadLen int) []byte {
 	return b
 }
 
-func TestIsCompleteRecords(t *testing.T) {
-	one := record(32)
-	assert.True(t, isCompleteRecords(one))
-	assert.True(t, isCompleteRecords(append(record(1), record(300)...)))
-	assert.False(t, isCompleteRecords(nil))
-	assert.False(t, isCompleteRecords(one[:13]))                                // cut inside the record
-	assert.False(t, isCompleteRecords(one[:4]))                                 // cut inside the header
-	assert.False(t, isCompleteRecords(one[13:]))                                // the rest of a record
-	assert.False(t, isCompleteRecords(append(record(32), one[:13]...)))         // whole record and a cut one
-	assert.False(t, isCompleteRecords(append(record(32), 0x16, 3, 3, 0, 1, 0))) // another record type
-	assert.False(t, isCompleteRecords(record(0)))
+// handshakeRecord is a record that is not application data.
+func handshakeRecord(payloadLen int) []byte {
+	b := record(payloadLen)
+	b[0] = recordTypeHandshake
+	return b
+}
+
+func TestTLSRecordEnd(t *testing.T) {
+	hs, ad := handshakeRecord(100), record(100)
+	for _, c := range []struct {
+		name           string
+		data           []byte
+		skip           int
+		typ            byte
+		end, remaining int
+		lastType       byte
+	}{
+		{"aligned", bytes.Join([][]byte{ad, ad}, nil), 0, 0, 210, 0, 0x17},
+		{"cut", bytes.Join([][]byte{ad, ad[:50]}, nil), 0, 0, 105, 55, 0x17},
+		{"carried data", bytes.Join([][]byte{ad[60:], ad}, nil), 45, 0x17, 150, 0, 0x17},
+		{"carried data, cut", bytes.Join([][]byte{ad[60:], ad[:50]}, nil), 45, 0x17, 45, 55, 0x17},
+		{"carried handshake", bytes.Join([][]byte{hs[60:], ad}, nil), 45, 0x16, 0, 0, 0x17},
+		{"inside a record", ad[:50], 80, 0x17, 0, 30, 0x17},
+		{"handshake", bytes.Join([][]byte{hs, ad}, nil), 0, 0, 0, 0, 0x17},
+		{"cut header", bytes.Join([][]byte{ad, ad[:3]}, nil), 0, 0, 105, -1, 0},
+		{"not tls", []byte("GET / HTTP/1.1\r\n\r\n"), 0, 0, 0, -1, 0},
+		{"empty", nil, 0, 0, 0, 0, 0},
+	} {
+		end, remaining, lastType := tlsRecordEnd(c.data, c.skip, c.typ)
+		assert.Equal(t, c.end, end, c.name)
+		assert.Equal(t, c.remaining, remaining, c.name)
+		assert.Equal(t, c.lastType, lastType, c.name)
+	}
 }
 
 type blockWriter struct {
@@ -107,50 +131,82 @@ func block(t *testing.T, b []byte) (command byte, content []byte) {
 	return b[0], b[5 : 5+contentLen]
 }
 
+// rawConn takes what is written after the switch to direct copy.
+type rawConn struct {
+	net.Conn
+	written bytes.Buffer
+}
+
+func (c *rawConn) Write(p []byte) (int, error) { return c.written.Write(p) }
+
+// The padding ends on the last record boundary of a write, wherever the writes
+// cut the records, and the rest of that write follows without padding.
 func TestWriteBufferWithTestseed(t *testing.T) {
-	padded, direct := &blockWriter{}, &blockWriter{}
-	vc := &Conn{
-		ExtendedWriter:             padded,
-		isTLS:                      true,
-		isTLS12orAbove:             true,
-		enableXTLS:                 true,
-		writeFilterApplicationData: true,
-		testseed:                   &DefaultTestseed,
-	}
-	write := func(data []byte) {
-		buffer := buf.NewSize(PaddingHeaderLen + len(data) + vc.RearHeadroom())
-		buffer.Resize(PaddingHeaderLen, 0)
-		_, err := buffer.Write(data)
-		require.NoError(t, err)
-		// the writer is swapped by hand: the test has no real connection to switch to
-		before := vc.writeDirect
-		require.NoError(t, vc.writeBufferWithTestseed(buffer))
-		if vc.writeDirect && !before {
-			vc.ExtendedWriter = direct
+	full := bytes.Repeat(record(16401), 8)
+	up := append([]byte{recordTypeChangeCipherSpec, 3, 3, 0, 1, 1}, record(53)...) // ChangeCipherSpec, Finished
+	up = append(up, full...)
+	down := append(handshakeRecord(1679), full...)
+	for i := range up[64:] { // tell the records apart
+		if i%16406 >= 5 {
+			up[64+i] = byte(i / 16406)
 		}
 	}
+	for _, c := range []struct {
+		name    string
+		stream  []byte
+		batches []int // then 64 KiB each
+		want    int   // where the padding ends
+	}{
+		{"first batch ends on the boundary", up, []int{64}, 64},
+		{"8 KiB first batch", up, []int{8192}, 64},
+		{"boundary inside a short batch", up, []int{100}, 64},
+		{"record cut in two", up, []int{19, 45}, 64},
+		{"records cut by every batch", down, []int{1684, 8192, 16384}, 1684 + 16406},
+		{"64 KiB batches", down, []int{1684}, 1684 + 3*16406},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			padded, raw := &blockWriter{}, &rawConn{}
+			vc := &Conn{
+				ExtendedWriter:             padded,
+				netConn:                    raw,
+				isTLS:                      true,
+				isTLS12orAbove:             true,
+				enableXTLS:                 true,
+				writeFilterApplicationData: true,
+				testseed:                   &DefaultTestseed,
+			}
+			for i, j := 0, 0; i < len(c.stream); j++ {
+				n := 65536
+				if j < len(c.batches) {
+					n = c.batches[j]
+				}
+				if n > len(c.stream)-i {
+					n = len(c.stream) - i
+				}
+				buffer := buf.NewSize(PaddingHeaderLen + n + vc.RearHeadroom())
+				buffer.Resize(PaddingHeaderLen, 0)
+				_, err := buffer.Write(c.stream[i : i+n])
+				require.NoError(t, err)
+				require.NoError(t, vc.WriteBuffer(buffer))
+				i += n
+			}
+			assert.True(t, vc.writeDirect)
+			assert.False(t, vc.writeFilterApplicationData)
 
-	finished := record(53)
-	write(finished[:13]) // a record cut in two must not end the padding phase
-	write(finished[13:])
-	require.Len(t, padded.blocks, 2)
-	for i, want := range [][]byte{finished[:13], finished[13:]} {
-		command, content := block(t, padded.blocks[i])
-		assert.Equal(t, commandPaddingContinue, command)
-		assert.Equal(t, want, content)
-		assert.GreaterOrEqual(t, len(padded.blocks[i]), 900, "handshake blocks get the long padding")
+			var content []byte
+			for i, b := range padded.blocks {
+				command, piece := block(t, b)
+				if i == len(padded.blocks)-1 {
+					assert.Equal(t, commandPaddingDirect, command)
+				} else {
+					assert.Equal(t, commandPaddingContinue, command)
+				}
+				content = append(content, piece...)
+			}
+			assert.Equal(t, c.want, len(content))
+			assert.True(t, bytes.Equal(c.stream, append(content, raw.written.Bytes()...)), "the stream must arrive whole")
+		})
 	}
-	assert.True(t, vc.writeFilterApplicationData)
-	assert.False(t, vc.writeDirect)
-
-	data := record(21)
-	write(data) // a whole record does
-	require.Len(t, padded.blocks, 3)
-	command, content := block(t, padded.blocks[2])
-	assert.Equal(t, commandPaddingDirect, command)
-	assert.Equal(t, data, content)
-	assert.False(t, vc.writeFilterApplicationData)
-	assert.True(t, vc.writeDirect)
 }
 
 // A buffer longer than a block is cut in pieces; the direct copy command

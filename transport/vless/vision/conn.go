@@ -47,6 +47,8 @@ type Conn struct {
 	writeDirect                bool
 	writeOnceUserUUID          []byte
 	testseed                   *Testseed
+	recordRemaining            int  // of the last TLS record written, see tlsRecordEnd
+	recordType                 byte // its type
 }
 
 func (vc *Conn) Read(b []byte) (int, error) {
