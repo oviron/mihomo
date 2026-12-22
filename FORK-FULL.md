@@ -418,7 +418,7 @@ option is rejected when the config is loaded.
 | `header-custom` | tcp, udp | a configurable exchange of bytes before the data (tcp), or a header on every datagram or a datagram of its own (udp) |
 | `sudoku` | tcp, udp | recodes the stream or every datagram into the bytes of sudoku hints |
 | `proxy-protocol` | tcp | a PROXY protocol header ahead of the data, `version` 1 or 2 (default); a server with the mask requires it |
-| `xmc` | tcp | the connection starts like a Minecraft client logging in, then carries the data in plugin messages |
+| `xmc` | tcp | the connection starts like a Minecraft client logging in, then carries the data in plugin messages, once per game tick (50 ms) |
 | `noise` | udp | junk datagrams ahead of the first packet, from a list or from a Lua script; the server needs no setting |
 | `salamander` | udp | the obfuscation of Hysteria 2 for any UDP transport; with `packet-size` it is Gecko |
 | `mkcp-legacy` | udp | the obfuscation and the fake headers mKCP had built in before Xray-core 26 |
@@ -465,6 +465,7 @@ What goes with it:
   `xdns`, `xicmp`, `realm` and `turn`, which pick where to send, not with its
   `ports`.
 - `proxy-protocol` sends the local address of the client in the clear.
+- `xmc` speaks the protocol of Xray-core v26.12.22 only; its options are below.
 - `domains[].alphabet` of `xdns` is a string of 32 letters and digits for the
   query names, the same as on the server.
 - `turn` takes `servers: [{server, username, password}]`, where `server` is
@@ -480,6 +481,24 @@ What goes with it:
   `verify-peer-cert-by-name`. Any other field that is set, `allowInsecure`
   included, is rejected.
 - With `tfo: true` and TCP masks the connection is made before the first write.
+
+The options of `xmc`. The server needs the same `password`, `profiles`,
+`data-channel` and `padding-channel`.
+
+| option | default | meaning |
+|---|---|---|
+| `password` | required | 1 to 113 bytes |
+| `profiles` | required | list of `username`, `uuid`, `textures-value`, `textures-signature`; one is picked per connection |
+| `hostname` | the address dialed | server address named in the handshake |
+| `protocol-version` | `0` | Minecraft protocol, 767 (1.21.1) to 777 (26.3); 0 asks the server for its status over a second connection, keeps the answer for 10 minutes, and takes 777 if there is none |
+| `paddings` | the preset | the complete padding after the login: a list of `length` (bytes or range), `direction` (`c2s` or `s2c`) and `delay` (ms or range, default 0); the first turn is `c2s` and at least 3 bytes; an empty list turns padding off |
+| `no-padding` | `false` | no padding after the login; excludes a non-empty `paddings` |
+| `data-channel` | `xmc:data` | plugin message channel of the data |
+| `padding-channel` | `xmc:pad` | plugin message channel of the padding |
+| `yggdrasil` | none | `api`, `username`, `password` and, if the account has several players, `player`: an account of a third-party Yggdrasil API instead of `password` and `profiles`; checked against a mock API only |
+
+Data leaves once per 50 ms tick, which adds up to that much delay to a write.
+An idle connection sends a small packet every tick in both directions.
 
 Not carried over from Xray-core:
 
@@ -531,10 +550,9 @@ v1.1.1 (later versions need a newer Go than `go.mod` declares).
 
 Found while testing against v26.11.9 and v26.12.22, for whoever configures the server:
 
-- `xmc`: a `password` of 33 to 40, 49 to 56, 65 to 72, 81 to 88, 97 to 104 or
-  113 bytes does not work. The server derives an RSA key from it that Go
-  refuses (`crypto/rsa: |p - q| too small`) and drops every connection. A
-  36-character UUID is such a password. mihomo warns about it in the log.
+- `xmc`: the server refuses a client of any Minecraft version but the one it
+  presents (`protocolVersion`, 26.3 by default). mihomo asks for it; set
+  `protocol-version` if the status request cannot reach the server.
 - `xmc` and `header-custom` over TCP on a REALITY inbound: the first
   connection brings the whole server down (`panic: ... is not
   reality.CloseWriteConn`). REALITY asks the connection under it for
