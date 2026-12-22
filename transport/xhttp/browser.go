@@ -10,19 +10,21 @@ import (
 	"github.com/metacubex/randv2"
 )
 
-// The Chrome version generator will suffer from deviation of a normal distribution.
+// twoWeekVersion is the version of a browser that released the given one on
+// released. Chrome and Firefox release every two weeks since September 2026,
+// with a longer pause at the end of the year: 16 days for a version and a week
+// for the rollout never name one that is not out yet, and up to 6 weeks more
+// are for users that update late.
+func twoWeekVersion(version int, released, now time.Time, late float64) int {
+	days := int(now.Sub(released).Hours()/24) - 7 - int(math.Pow(late, 2)*42)
+	if days < 0 { // a device without a clock starts in the past
+		days = 0
+	}
+	return version + days/16
+}
 
 func ChromeVersion() int {
-	// Start from Chrome 144, released on 2026.1.13.
-	var startVersion int = 144
-	var timeStart int64 = time.Date(2026, 1, 13, 0, 0, 0, 0, time.UTC).Unix() / 86400
-	var timeCurrent int64 = time.Now().Unix() / 86400
-	var timeDiff int = int((timeCurrent - timeStart - 35)) - int(math.Floor(math.Pow(randv2.Float64(), 2)*105))
-	var version int = startVersion + (timeDiff / 35) // It's 31.15 currently.
-	if version < startVersion {
-		return startVersion
-	}
-	return version
+	return twoWeekVersion(153, time.Date(2026, 9, 8, 0, 0, 0, 0, time.UTC), time.Now(), randv2.Float64())
 }
 
 var safariMinorMap [25]int = [25]int{0, 0, 0, 1, 1,
@@ -40,11 +42,7 @@ func CurlVersion() string {
 	return "8." + strconv.Itoa(minorValue) + ".0"
 }
 func FirefoxVersion() int {
-	// Firefox 128 ESR was released on 09/07/2023.
-	var timeCurrent int64 = time.Now().Unix() / 86400
-	var timeStart int64 = time.Date(2024, 7, 29, 0, 0, 0, 0, time.UTC).Unix() / 86400
-	var timeDiff = timeCurrent - timeStart - 25 - int64(math.Floor(math.Pow(randv2.Float64(), 2)*50))
-	return int(timeDiff/30) + 128
+	return twoWeekVersion(155, time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC), time.Now(), randv2.Float64())
 }
 func SafariVersion() string {
 	var anchoredTime time.Time = time.Now()
@@ -122,7 +120,7 @@ var SafariUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.
 var AnchoredChromeVersion = ChromeVersion()
 var ChromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + strconv.Itoa(AnchoredChromeVersion) + ".0.0.0 Safari/537.36"
 var ChromeUACH = getGreasedChUa(AnchoredChromeVersion, "chrome")
-var MSEdgeUA = ChromeUA + "Edg/" + strconv.Itoa(AnchoredChromeVersion) + ".0.0.0"
+var MSEdgeUA = ChromeUA + " Edg/" + strconv.Itoa(AnchoredChromeVersion) + ".0.0.0"
 var MSEdgeUACH = getGreasedChUa(AnchoredChromeVersion, "edge")
 
 func applyMasqueradedHeaders(header http.Header, browser string, variant string) {
