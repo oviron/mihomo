@@ -1,8 +1,8 @@
 package xmc
 
 import (
-	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/binary"
@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
 	"testing"
@@ -25,20 +26,26 @@ type testServer struct {
 	profiles []profile
 	// stopAfterHello makes the server go silent after the Login Start packet.
 	stopAfterHello bool
-	// extraPadding is added to the length of the server's first turn.
-	extraPadding int
+	// chatter makes the server ask for all a login may hold, and compress.
+	chatter bool
+	version version // the latest one when not set
+	// padding is what the server sends after the login, in packets of up to
+	// maxPluginMessage bytes.
+	padding int
 
 	// what the client sent
-	host        string
-	port        int
-	player      string
-	turnLengths []int
+	host   string
+	port   int
+	player string
 }
 
 // accept logs the client in and returns the stream that carries the payload.
 func (s *testServer) accept(conn net.Conn) (*wire, error) {
-	w := &wire{r: bufio.NewReader(conn), w: conn}
-	id, data, _, err := w.readPacket()
+	if s.version.number == 0 {
+		s.version = latestVersion
+	}
+	w := &wire{r: conn, w: conn}
+	id, data, err := w.readPacket()
 	if err != nil || id != idHandshake {
 		return nil, fmt.Errorf("handshake packet 0x%x: %v", id, err)
 	}
@@ -46,11 +53,11 @@ func (s *testServer) accept(conn net.Conn) (*wire, error) {
 	version := hello.varint()
 	s.host = hello.str()
 	s.port = int(binary.BigEndian.Uint16(hello.take(2)))
-	if state := hello.varint(); hello.err != nil || version != protocolVersion || state != stateLogin || len(hello.data) != 0 {
+	if state := hello.varint(); hello.err != nil || version != s.version.number || state != stateLogin || len(hello.data) != 0 {
 		return nil, fmt.Errorf("bad handshake packet %x", data)
 	}
 
-	if id, data, _, err = w.readPacket(); err != nil || id != idLoginStart {
+	if id, data, err = w.readPacket(); err != nil || id != idLoginStart {
 		return nil, fmt.Errorf("login start packet 0x%x: %v", id, err)
 	}
 	start := fields{data: data}
@@ -75,7 +82,7 @@ func (s *testServer) accept(conn net.Conn) (*wire, error) {
 	if err != nil {
 		return nil, err
 	}
-	if id, data, _, err = w.readPacket(); err != nil || id != idEncryption {
+	if id, data, err = w.readPacket(); err != nil || id != idEncryption {
 		return nil, fmt.Errorf("encryption response 0x%x: %v", id, err)
 	}
 	response := fields{data: data}
@@ -90,8 +97,14 @@ func (s *testServer) accept(conn net.Conn) (*wire, error) {
 	if !bytes.Equal(proof, append(token, s.password...)) {
 		return nil, errors.New("verify token or password mismatch")
 	}
-	w.enc, _ = newCFB8(secret, secret, false)
-	w.dec, _ = newCFB8(secret, secret, true)
+	if err = w.encrypt(secret); err != nil {
+		return nil, err
+	}
+	if s.chatter {
+		if err = s.chat(w); err != nil {
+			return nil, err
+		}
+	}
 
 	var player *profile
 	for i := range s.profiles {
@@ -100,46 +113,94 @@ func (s *testServer) accept(conn net.Conn) (*wire, error) {
 		}
 	}
 	if player == nil {
-		return nil, w.writePacket(idDisconnect, appendPrefixed(nil, `{"text":"You are not white-listed on this server!"}`))
+		return nil, w.writePacket(idDisconnect, appendPrefixed(nil, `{"translate":"multiplayer.disconnect.not_whitelisted"}`))
 	}
-	err = w.writePacket(idLoginSuccess, player.uuid[:], appendPrefixed(nil, player.username), []byte{1},
-		appendPrefixed(nil, "textures"), appendPrefixed(nil, player.texturesValue), []byte{1},
-		appendPrefixed(nil, player.texturesSignature))
+	success := append(player.uuid[:len(player.uuid):len(player.uuid)], appendPrefixed(nil, player.username)...)
+	if s.chatter { // another property, not signed
+		success = append(success, 2, 1, 'x', 1, 'y', 0)
+	} else {
+		success = append(success, 1)
+	}
+	success = appendPrefixed(appendPrefixed(success, "textures"), player.texturesValue)
+	success = appendPrefixed(append(success, 1), player.texturesSignature)
+	if s.version.sessionID {
+		success = append(success, make([]byte, 16)...)
+	}
+	err = w.writePacket(idLoginSuccess, success)
 	if err != nil {
 		return nil, err
 	}
-	if id, data, _, err = w.readPacket(); err != nil || id != idLoginAcknowledged || len(data) != 0 {
+	if id, data, err = w.readPacket(); err != nil || id != idLoginAcknowledged || len(data) != 0 {
 		return nil, fmt.Errorf("login acknowledged 0x%x %x: %v", id, data, err)
 	}
 
-	for i := range schedule {
-		t := &schedule[i]
-		if !t.fromClient {
-			chunks := []int{t.min}
-			if len(t.templates) > 0 {
-				chunks = t.templates[len(t.templates)-1]
-			}
-			if i == 1 && s.extraPadding != 0 {
-				chunks = append(append([]int(nil), chunks...), s.extraPadding)
-			}
-			if err = w.writePadding(chunks); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		length, size, err := readVarint(w.readByte)
-		if err != nil {
-			return nil, err
-		}
-		if !t.accepts(t.prefix + int(length)) {
-			return nil, fmt.Errorf("turn %d has length %d", i, length)
-		}
-		s.turnLengths = append(s.turnLengths, int(length))
-		if err = w.discard(int(length) - size); err != nil {
+	for left := s.padding; left > 0; left -= maxPluginMessage {
+		if err = w.writePacket(idPayloadFromServer, testField(defaultPaddingChannel), zeros[:min(left, maxPluginMessage)]); err != nil {
 			return nil, err
 		}
 	}
 	return w, nil
+}
+
+// chat goes through the packets that may come between the encryption and the
+// Login Success, and turns the compression on.
+func (s *testServer) chat(w *wire) error {
+	expect := func(wantID int32, want string) error {
+		id, data, err := w.readPacket()
+		if err != nil || id != wantID || string(data) != want {
+			return fmt.Errorf("answer 0x%x %q: %v", id, data, err)
+		}
+		return nil
+	}
+	if err := w.writePacket(idLoginQuery, appendVarint(nil, 300), appendPrefixed(nil, "a:b"), []byte("query")); err != nil {
+		return err
+	}
+	if err := expect(idQueryAnswer, "\xac\x02\x00"); err != nil {
+		return err
+	}
+	if err := w.writePacket(idSetCompression, appendVarint(nil, 256)); err != nil {
+		return err
+	}
+	w.compressed = true
+	if err := w.writePacket(idLoginCookieRequest, appendPrefixed(nil, "a:cookie")); err != nil {
+		return err
+	}
+	return expect(idLoginCookieAnswer, "\x08a:cookie\x00")
+}
+
+func testField(channel string) []byte {
+	return appendPrefixed(nil, channel)
+}
+
+// testPacket is a packet of the client: its ID, or its channel and data.
+type testPacket struct {
+	id      int32
+	channel string
+	data    []byte
+}
+
+func testRead(w *wire) (testPacket, error) {
+	id, data, err := w.readPacket()
+	if err != nil {
+		return testPacket{}, err
+	}
+	p := testPacket{id: id}
+	if id == idPayloadFromClient {
+		f := fields{data: data}
+		p.channel = f.str()
+		data = f.data
+	}
+	p.data = append([]byte(nil), data...)
+	return p, nil
+}
+
+// testNext returns the next packet that is not padding.
+func testNext(w *wire) (testPacket, error) {
+	for {
+		if p, err := testRead(w); err != nil || p.channel != defaultPaddingChannel {
+			return p, err
+		}
+	}
 }
 
 // testPair returns a client connection under the mask and the server end of
@@ -181,6 +242,7 @@ type faultyConn struct {
 	hold        chan struct{} // writes wait until it is closed
 	failWritten int           // the next write passes this many bytes on
 	failErr     error         // and fails with this
+	writes      int
 	read, write time.Time
 }
 
@@ -188,6 +250,7 @@ func (c *faultyConn) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	hold, n, err := c.hold, c.failWritten, c.failErr
 	c.failErr = nil
+	c.writes++
 	c.mu.Unlock()
 	if hold != nil {
 		<-hold
@@ -205,6 +268,11 @@ func (c *faultyConn) set(change func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	change()
+}
+
+func (c *faultyConn) written() (n int) {
+	c.set(func() { n = c.writes })
+	return n
 }
 
 func (c *faultyConn) SetDeadline(t time.Time) error {
@@ -230,16 +298,12 @@ func (c *faultyConn) deadlines() (read, write time.Time) {
 // testEcho sends the payload of the client back until the stream ends.
 func testEcho(w *wire) {
 	for {
-		id, data, _, err := w.readPacket()
+		p, err := testNext(w)
 		if err != nil {
 			return
 		}
-		if id == idPayloadFromClient {
-			payload := fields{data: data}
-			_ = payload.str()
-			if w.writePacket(idPayloadFromServer, payloadChannelField, append([]byte(nil), payload.data...)) != nil {
-				return
-			}
+		if p.channel == defaultDataChannel && w.writePacket(idPayloadFromServer, testField(defaultDataChannel), p.data) != nil {
+			return
 		}
 	}
 }
@@ -281,14 +345,15 @@ func TestConn(t *testing.T) {
 	require.False(t, ok)
 	require.Equal(t, serverConn.LocalAddr().String(), conn.RemoteAddr().String())
 
-	// The server echoes the payload packet by packet and sends a keep-alive
-	// packet ahead of every answer.
+	// The server pads more than the buffers between the two hold, echoes the
+	// payload packet by packet and asks something ahead of every answer.
+	server.padding = 12 * 1024 * 1024
 	const packets = 40
 	var (
 		serverErr = make(chan error, 1)
 		mu        sync.Mutex
 		sizes     []int // of the payload packets of the client
-		answered  []uint64
+		answered  []testPacket
 	)
 	go func() {
 		serverErr <- func() error {
@@ -296,49 +361,36 @@ func TestConn(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			for sent := uint64(0); ; {
-				id, data, _, err := w.readPacket()
+			for sent := byte(0); ; {
+				p, err := testNext(w)
 				if err != nil {
 					return err
 				}
 				mu.Lock()
-				switch id {
-				case idKeepAlive:
-					if len(data) != 8 {
-						err = fmt.Errorf("keep-alive answer %x", data)
-					}
-					answered = append(answered, binary.BigEndian.Uint64(data))
-				case idPayloadFromClient:
-					payload := fields{data: data}
-					if channel := payload.str(); channel != payloadChannel {
-						err = fmt.Errorf("payload channel %q", channel)
-					}
-					sizes = append(sizes, len(payload.data))
-					data = append([]byte(nil), payload.data...)
-				default:
-					err = fmt.Errorf("packet 0x%x", id)
+				if p.id != idPayloadFromClient {
+					answered = append(answered, p)
+					mu.Unlock()
+					continue
 				}
+				sizes = append(sizes, len(p.data))
 				mu.Unlock()
-				if err != nil || id == idKeepAlive {
+				if p.channel != defaultDataChannel {
+					return fmt.Errorf("payload channel %q", p.channel)
+				}
+				sent++
+				for _, err = range []error{
+					w.writePacket(idKeepAlive, []byte{0, 0, 0, 0, 0, 0, 0, sent}),
+					w.writePacket(idPing, []byte{0, 0, 0, sent}),
+					w.writePacket(idCookieRequest, appendPrefixed(nil, "a:b")),
+					// skipped: another packet, another channel, an empty payload
+					w.writePacket(0x07, []byte("registry")),
+					w.writePacket(idPayloadFromServer, testField("minecraft:brand"), []byte("vanilla")),
+					w.writePacket(idPayloadFromServer, testField(defaultDataChannel)),
+					w.writePacket(idPayloadFromServer, testField(defaultDataChannel), p.data),
+				} {
 					if err != nil {
 						return err
 					}
-					continue
-				}
-				sent++
-				number := binary.BigEndian.AppendUint64(nil, sent)
-				err = w.writePacket(idKeepAlive, number)
-				if err == nil { // a packet of another channel and an empty one are skipped
-					err = w.writePacket(idPayloadFromServer, appendPrefixed(nil, "minecraft:brand"), []byte("vanilla"))
-				}
-				if err == nil {
-					err = w.writePacket(idPayloadFromServer, payloadChannelField)
-				}
-				if err == nil {
-					err = w.writePacket(idPayloadFromServer, payloadChannelField, data)
-				}
-				if err != nil {
-					return err
 				}
 			}
 		}()
@@ -348,11 +400,7 @@ func TestConn(t *testing.T) {
 	_, _ = rand.Read(data)
 	writeErr := make(chan error, 1)
 	go func() {
-		// writes of several sizes, the last one of many packets
-		_, err := conn.Write(data[:5])
-		if err == nil {
-			_, err = conn.Write(data[5 : maxPayload+7]) // one packet and 2 bytes
-		}
+		_, err := conn.Write(data[:maxPayload+7])
 		if err == nil {
 			_, err = conn.Write(data[maxPayload+7:])
 		}
@@ -364,7 +412,7 @@ func TestConn(t *testing.T) {
 	require.NoError(t, <-writeErr)
 	require.True(t, bytes.Equal(data, got))
 
-	// A read that runs into its deadline between two packets can be repeated.
+	// A read that runs into its deadline can be repeated.
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(50*time.Millisecond)))
 	_, err = conn.Read(got)
 	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
@@ -380,14 +428,11 @@ func TestConn(t *testing.T) {
 	require.Zero(t, n)
 
 	// The end of the stream is a plain EOF.
-	require.Eventually(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(answered) == len(sizes)
-	}, 5*time.Second, 5*time.Millisecond, "every keep-alive is answered")
-	require.NoError(t, serverConn.Close())
+	time.Sleep(3 * tick)
+	require.NoError(t, serverConn.(*net.TCPConn).CloseWrite())
 	_, err = conn.Read(got)
 	require.Equal(t, io.EOF, err)
+	require.NoError(t, conn.Close())
 	require.Error(t, <-serverErr)
 
 	mu.Lock()
@@ -395,19 +440,108 @@ func TestConn(t *testing.T) {
 	require.Equal(t, "mc.example.org", server.host)
 	require.Equal(t, serverConn.LocalAddr().(*net.TCPAddr).Port, server.port)
 	require.Contains(t, []string{"first_player", "second_player"}, server.player)
-	require.Len(t, server.turnLengths, 20)
-	require.Equal(t, []int{42, 25, 2}, server.turnLengths[:3])
-	// 5 bytes, a full packet and 2 bytes, then full packets and the rest
-	require.Equal(t, []int{5, maxPayload, 2, maxPayload, maxPayload}, sizes[:5])
 	require.Equal(t, len(data)+5, sumOf(sizes))
 	for _, size := range sizes {
 		require.LessOrEqual(t, size, maxPayload)
 	}
-	// every keep-alive was answered, in order, between the payload packets
-	require.Len(t, answered, len(sizes))
-	for i, number := range answered {
-		require.EqualValues(t, i+1, number)
+	// the answers come in the order of the questions; when the client is
+	// flooded with them it leaves some out
+	require.NotEmpty(t, answered)
+	last := map[int32]byte{}
+	for _, p := range answered {
+		switch p.id {
+		case idKeepAlive, idPing:
+			require.Len(t, p.data, map[int32]int{idKeepAlive: 8, idPing: 4}[p.id])
+			number := p.data[len(p.data)-1]
+			require.Greater(t, number, last[p.id])
+			last[p.id] = number
+		case idCookieAnswer:
+			require.Equal(t, "\x03a:b\x00", string(p.data))
+		default:
+			t.Fatalf("packet 0x%x", p.id)
+		}
 	}
+}
+
+// Everything a server may put into the login, with compression after it, and
+// the versions whose Login Success has no session ID.
+func TestConnLoginChatter(t *testing.T) {
+	settings := testSettings("password", "player")
+	settings["protocol-version"] = 775
+	settings["padding-channel"] = "other:pad"
+	settings["paddings"] = []any{map[string]any{"length": 20_000, "direction": "c2s"}, map[string]any{"length": 129, "direction": "c2s"}}
+	conn, serverConn := testPair(t, settings)
+	server := testServerFor(t, settings)
+	server.chatter = true
+	server.version, _ = versionByNumber(775)
+	w := testLogin(t, conn, serverConn, server)
+
+	total := 0
+	for total < 20_000-loginAcknowledgedSize+129 {
+		p, err := testRead(w)
+		require.NoError(t, err)
+		require.Equal(t, "other:pad", p.channel)
+		require.Empty(t, bytes.Trim(p.data, "\x00"))
+		total += messageSize(len(p.channel), len(p.data))
+	}
+	require.Equal(t, 20_000-loginAcknowledgedSize+129, total)
+
+	data := bytes.Repeat([]byte("payload "), 10_000)
+	_, err := conn.Write(data)
+	require.NoError(t, err)
+	var got []byte
+	for len(got) < len(data) {
+		p, err := testRead(w)
+		require.NoError(t, err)
+		if p.channel == defaultDataChannel {
+			got = append(got, p.data...)
+		}
+	}
+	require.True(t, bytes.Equal(data, got))
+	require.NoError(t, w.writePacket(idConfigurationKicked, appendPrefixed(nil, "bye")))
+	_, err = conn.Read(got)
+	require.ErrorContains(t, err, "the server closed the connection: bye")
+}
+
+// The payload leaves once per tick in one write, and a tick without any has a
+// byte of padding.
+func TestConnTicks(t *testing.T) {
+	settings := testSettings("password", "player")
+	settings["no-padding"] = true
+	conn, serverConn, lower := testFaultyPair(t, settings)
+	w := testLogin(t, conn, serverConn, testServerFor(t, settings))
+	before, start := lower.written(), time.Now()
+	for i := 0; i < 10; i++ {
+		p, err := testRead(w)
+		require.NoError(t, err)
+		require.Equal(t, testPacket{id: idPayloadFromClient, channel: defaultPaddingChannel, data: []byte{0}}, p)
+	}
+	require.LessOrEqual(t, lower.written()-before, int(time.Since(start)/tick)+2)
+
+	data := bytes.Repeat([]byte("x"), 3*maxPayload+5)
+	_, err := conn.Write(data[:5])
+	require.NoError(t, err)
+	_, err = conn.Write(data[5:])
+	require.NoError(t, err)
+	var sizes []int
+	for sumOf(sizes) < len(data) {
+		p, err := testNext(w)
+		require.NoError(t, err)
+		sizes = append(sizes, len(p.data))
+	}
+	require.LessOrEqual(t, len(sizes), 5)
+
+	// Close does not lose what was written before it.
+	_, err = conn.Write([]byte("last words"))
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	p, err := testNext(w)
+	require.NoError(t, err)
+	require.Equal(t, "last words", string(p.data))
+	_, err = testNext(w)
+	require.Error(t, err)
+	_, err = conn.Write([]byte("x"))
+	require.ErrorIs(t, err, net.ErrClosed)
 }
 
 func TestConnUsesRemoteAddress(t *testing.T) {
@@ -451,17 +585,12 @@ func TestConnHandshakeFailures(t *testing.T) {
 	t.Run("unknown profile", func(t *testing.T) {
 		err := run(t, testSettings("password", "stranger"), testSettings("password", "player"), nil)
 		require.ErrorContains(t, err, "the server refused the login")
-		require.ErrorContains(t, err, "not white-listed")
+		require.ErrorContains(t, err, "multiplayer.disconnect.not_whitelisted")
 	})
 	t.Run("another profile confirmed", func(t *testing.T) {
 		settings := testSettings("password", "player")
 		err := run(t, settings, settings, func(s *testServer) { s.profiles[0].texturesSignature += "x" })
 		require.ErrorContains(t, err, "login profile mismatch")
-	})
-	t.Run("unexpected padding length", func(t *testing.T) {
-		settings := testSettings("password", "player")
-		err := run(t, settings, settings, func(s *testServer) { s.extraPadding = 1 })
-		require.ErrorContains(t, err, "padding turn 1: unexpected length 73")
 	})
 	t.Run("deadline of the caller", func(t *testing.T) {
 		settings := testSettings("password", "player")
@@ -559,7 +688,7 @@ func TestConnDeadlineBoundsWaitForHandshake(t *testing.T) {
 	require.True(t, read.Equal(write))
 
 	// The handshake was not harmed: once the server answers, the connection
-	// works and has the deadlines of the caller.
+	// works, without a deadline of the handshake.
 	far := time.Now().Add(time.Hour)
 	require.NoError(t, conn.SetWriteDeadline(far))
 	close(release)
@@ -567,8 +696,7 @@ func TestConnDeadlineBoundsWaitForHandshake(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "late", <-got)
 	read, write = lower.deadlines()
-	require.True(t, read.IsZero())
-	require.True(t, write.Equal(far))
+	require.True(t, read.IsZero() && write.IsZero())
 
 	// And a Read waits for the handshake within the read deadline.
 	conn, _, _ = testFaultyPair(t, settings)
@@ -589,7 +717,7 @@ func TestConnKeepAliveDoesNotBlockRead(t *testing.T) {
 	for number := byte(1); number <= 3; number++ {
 		require.NoError(t, w.writePacket(idKeepAlive, []byte{0, 0, 0, 0, 0, 0, 0, number}))
 	}
-	require.NoError(t, w.writePacket(idPayloadFromServer, payloadChannelField, []byte("data")))
+	require.NoError(t, w.writePacket(idPayloadFromServer, testField(defaultDataChannel), []byte("data")))
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
 	buf := make([]byte, 16)
 	n, err := conn.Read(buf)
@@ -600,87 +728,229 @@ func TestConnKeepAliveDoesNotBlockRead(t *testing.T) {
 	lower.set(func() { lower.hold = nil })
 	close(hold)
 	for number := byte(1); number <= 3; number++ {
-		id, data, _, err := w.readPacket()
+		p, err := testNext(w)
 		require.NoError(t, err)
-		require.EqualValues(t, idKeepAlive, id)
-		require.Equal(t, []byte{0, 0, 0, 0, 0, 0, 0, number}, data)
+		require.Equal(t, testPacket{id: idKeepAlive, data: []byte{0, 0, 0, 0, 0, 0, 0, number}}, p)
 	}
-	require.Eventually(t, func() bool { return !conn.flushing.Load() }, time.Second, time.Millisecond)
 }
 
-func TestConnWriteFailures(t *testing.T) {
+// While the server does not take anything a Write only waits once the queue is
+// full, within its deadline, and Close does not wait for long.
+func TestConnWriteQueue(t *testing.T) {
 	settings := testSettings("password", "player")
-	readPayload := func(w *wire) string {
-		id, data, _, err := w.readPacket()
-		require.NoError(t, err)
-		require.EqualValues(t, idPayloadFromClient, id)
-		payload := fields{data: data}
-		require.Equal(t, payloadChannel, payload.str())
-		return string(payload.data)
-	}
-
-	// A write that timed out before a byte left can be repeated: nothing of
-	// it reached the server and the cipher is where it was.
+	settings["no-padding"] = true
 	conn, serverConn, lower := testFaultyPair(t, settings)
 	w := testLogin(t, conn, serverConn, testServerFor(t, settings))
-	_, err := conn.Write([]byte("first"))
+	hold := make(chan struct{})
+	lower.set(func() { lower.hold = hold })
+	require.Eventually(t, func() bool { // a tick is stuck
+		free := conn.writeMu.TryLock()
+		if free {
+			conn.writeMu.Unlock()
+		}
+		return !free
+	}, 10*time.Second, tick)
+	time.Sleep(2 * tick) // and has taken the queue
+
+	data := bytes.Repeat([]byte("x"), maxQueued)
+	_, err := conn.Write(data)
 	require.NoError(t, err)
-	lower.set(func() { lower.failErr = os.ErrDeadlineExceeded })
-	n, err := conn.Write([]byte("timed out"))
+	require.NoError(t, conn.SetWriteDeadline(time.Now().Add(50*time.Millisecond)))
+	n, err := conn.Write([]byte("no room"))
 	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 	require.Zero(t, n)
-	// the second packet of a Write: the first one is counted
-	data := bytes.Repeat([]byte("x"), maxPayload+10)
-	n, err = conn.Write(data)
+	// the deadline is over, and the ticks go on in spite of it
+	lower.set(func() { lower.hold = nil })
+	close(hold)
+	for got := 0; got < len(data); {
+		p, err := testNext(w)
+		require.NoError(t, err)
+		got += len(p.data)
+	}
+	_, err = conn.Write([]byte("late"))
+	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	require.NoError(t, conn.SetWriteDeadline(time.Time{}))
+	_, err = conn.Write([]byte("in time"))
 	require.NoError(t, err)
-	require.Equal(t, len(data), n)
-	require.Equal(t, "first", readPayload(w))
-	require.Equal(t, string(data[:maxPayload]), readPayload(w))
-	require.Equal(t, string(data[maxPayload:]), readPayload(w))
+	p, err := testNext(w)
+	require.NoError(t, err)
+	require.Equal(t, "in time", string(p.data))
 
-	// A write that failed after a part of the packet left, or failed for
-	// another reason than its deadline, ends the writing.
-	for name, fail := range map[string]func(c *faultyConn){
-		"partial write": func(c *faultyConn) { c.failWritten, c.failErr = 3, os.ErrDeadlineExceeded },
-		"broken":        func(c *faultyConn) { c.failErr = io.ErrClosedPipe },
-	} {
-		conn, serverConn, lower := testFaultyPair(t, settings)
-		testLogin(t, conn, serverConn, testServerFor(t, settings))
-		lower.set(func() { fail(lower) })
-		_, err := conn.Write([]byte("lost"))
-		require.Error(t, err, name)
-		_, again := conn.Write([]byte("never sent"))
-		require.Equal(t, err, again, name)
+	// The server stops reading: the buffers between fill up, then the queue.
+	// Close ends a Write that waits, and itself after closeTimeout.
+	waiting := make(chan error, 1)
+	go func() {
+		for {
+			if _, err := conn.Write(data); err != nil {
+				waiting <- err
+				return
+			}
+		}
+	}()
+	time.Sleep(500 * time.Millisecond)
+	start := time.Now()
+	require.NoError(t, errorUnlessClosed(conn.Close()))
+	require.Less(t, time.Since(start), closeTimeout+2*time.Second)
+	select {
+	case err = <-waiting:
+		require.Error(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Write goes on after Close")
 	}
 }
 
-// The packets of one Write are not mixed with those of another.
+// errorUnlessClosed drops the error of closing a connection twice, which
+// Close of a stuck connection does.
+func errorUnlessClosed(err error) error {
+	if errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
+}
+
+// A failed write ends the writing: the calls after it report the failure.
+func TestConnWriteFailure(t *testing.T) {
+	settings := testSettings("password", "player")
+	conn, serverConn, lower := testFaultyPair(t, settings)
+	testLogin(t, conn, serverConn, testServerFor(t, settings))
+	lower.set(func() { lower.failWritten, lower.failErr = 3, io.ErrClosedPipe })
+	require.Eventually(t, func() bool {
+		_, err := conn.Write([]byte("lost"))
+		return errors.Is(err, io.ErrClosedPipe)
+	}, 5*time.Second, 10*time.Millisecond)
+	_, err := conn.Write([]byte("never sent"))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+}
+
+// The data of one Write is not mixed with that of another.
 func TestConnWritesDoNotInterleave(t *testing.T) {
 	settings := testSettings("password", "player")
 	conn, serverConn := testPair(t, settings)
 	w := testLogin(t, conn, serverConn, testServerFor(t, settings))
 
 	const writers, size = 4, 6*maxPayload + 100
-	for round := 0; round < 3; round++ {
-		errs := make(chan error, writers)
-		for i := 0; i < writers; i++ {
-			go func(fill byte) {
-				_, err := conn.Write(bytes.Repeat([]byte{fill}, size))
-				errs <- err
-			}(byte('a' + i))
+	errs := make(chan error, writers)
+	for i := 0; i < writers; i++ {
+		go func(fill byte) {
+			_, err := conn.Write(bytes.Repeat([]byte{fill}, size))
+			errs <- err
+		}(byte('a' + i))
+	}
+	var stream []byte
+	for len(stream) < writers*size {
+		p, err := testNext(w)
+		require.NoError(t, err)
+		stream = append(stream, p.data...)
+	}
+	for i := 0; i < writers; i++ {
+		require.NoError(t, <-errs)
+		block := stream[i*size : (i+1)*size]
+		require.Equal(t, size, bytes.Count(block, block[:1]), "write %d is mixed with another", i)
+	}
+}
+
+// testStatusServer answers status requests with the given JSON, or not at all
+// when it is empty, and counts them.
+func testStatusServer(t *testing.T, status string) (address string, asked func() []string) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	var mu sync.Mutex
+	var hosts []string
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				w := &wire{r: conn, w: conn}
+				_, data, err := w.readPacket()
+				if err != nil {
+					return
+				}
+				hello := fields{data: data}
+				number, host := hello.varint(), hello.str()
+				_ = hello.take(2)
+				state := hello.varint()
+				id, data, err := w.readPacket()
+				if err != nil || id != idStatus || len(data) != 0 || state != stateStatus || number != latestVersion.number {
+					return
+				}
+				mu.Lock()
+				hosts = append(hosts, host)
+				mu.Unlock()
+				if status != "" {
+					_ = w.writePacket(idStatus, appendPrefixed(nil, status))
+				}
+				_, _, _ = w.readPacket()
+			}()
 		}
-		var stream []byte
-		for len(stream) < writers*size {
-			id, data, _, err := w.readPacket()
-			require.NoError(t, err)
-			require.EqualValues(t, idPayloadFromClient, id)
-			stream = append(stream, data[len(payloadChannelField):]...)
+	}()
+	return l.Addr().String(), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), hosts...)
+	}
+}
+
+type testDialer struct{ net.Dialer }
+
+func (testDialer) ListenPacket(context.Context, string, string, netip.AddrPort) (net.PacketConn, error) {
+	return nil, errors.New("not a UDP mask")
+}
+
+func TestDetectVersion(t *testing.T) {
+	m, err := New(testSettings("password", "player"))
+	require.NoError(t, err)
+	wrap := func(m *Mask, address string, timeout time.Duration) (version, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		client, server := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		conn, err := m.WrapConnTo(ctx, client, &testDialer{}, address)
+		if err != nil {
+			return version{}, err
 		}
-		for i := 0; i < writers; i++ {
-			require.NoError(t, <-errs)
-			block := stream[i*size : (i+1)*size]
-			require.Equal(t, size, bytes.Count(block, block[:1]), "write %d of round %d is mixed with another", i, round)
-		}
+		return conn.(*Conn).version, nil
+	}
+
+	address, asked := testStatusServer(t, `{"description":"x","version":{"name":"26.1","protocol":775}}`)
+	for i := 0; i < 3; i++ {
+		v, err := wrap(m, address, 5*time.Second)
+		require.NoError(t, err)
+		require.EqualValues(t, 775, v.number)
+	}
+	require.Equal(t, []string{"127.0.0.1"}, asked(), "the answer is kept")
+	forgetProbes()
+	named := *m
+	named.hostname = "mc.example.org"
+	_, err = wrap(&named, address, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, []string{"127.0.0.1", "mc.example.org"}, asked())
+
+	// a configured version is not asked for
+	fixed := *m
+	fixed.version = &versions[0]
+	v, err := wrap(&fixed, address, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, versions[0], v)
+	require.Len(t, asked(), 2)
+
+	address, _ = testStatusServer(t, `{"version":{"name":"1.8","protocol":47}}`)
+	_, err = wrap(m, address, 5*time.Second)
+	require.ErrorContains(t, err, `the server presents Minecraft "1.8": protocol version 47 is not supported`)
+
+	// without a usable answer it is the latest version
+	for _, status := range []string{"", "{}", "no json"} {
+		address, asked = testStatusServer(t, status)
+		v, err = wrap(m, address, time.Second)
+		require.NoError(t, err)
+		require.Equal(t, latestVersion, v)
+		require.Len(t, asked(), 1)
 	}
 }
 
@@ -710,15 +980,14 @@ func TestDeadlines(t *testing.T) {
 	require.NoError(t, <-waited)
 	require.NoError(t, d.wait(done, true))
 
-	// From then on they are the deadlines of the connection.
-	read, write = lower.deadlines()
-	require.True(t, read.Equal(soon) && write.Equal(far))
-	require.NoError(t, d.set(nil, &time.Time{}))
+	// From then on the read deadline is that of the connection.
 	read, write = lower.deadlines()
 	require.True(t, read.Equal(soon) && write.IsZero())
-	require.NoError(t, d.set(&far, nil))
+	require.False(t, d.writeExpired())
+	require.NoError(t, d.set(&far, &soon))
 	read, write = lower.deadlines()
 	require.True(t, read.Equal(far) && write.IsZero())
+	require.True(t, d.writeExpired())
 }
 
 // deadlineSink takes deadlines and does nothing else.
