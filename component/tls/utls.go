@@ -175,6 +175,8 @@ func tlsConnectionState(state utls.ConnectionState) (tlsState tls.ConnectionStat
 
 func UConfig(config *tls.Config) *utls.Config {
 	cfg := &utls.Config{
+		DynamicRecordSizingDisabled: true, // browsers send full-size records from the start
+
 		Rand:                  config.Rand,
 		Time:                  config.Time,
 		Certificates:          utils.Map(config.Certificates, UCertificate),
@@ -270,6 +272,14 @@ func BuildWebsocketHandshakeState(c *UConn, config *Config) error {
 		config.NextProtos = []string{"http/1.1"}
 		return nil
 	}
+	// Chrome sends ALPS, the settings of HTTP/2, only when it offers h2
+	c.Extensions = slices.DeleteFunc(c.Extensions, func(extension utls.TLSExtension) bool {
+		switch extension.(type) {
+		case *utls.ApplicationSettingsExtension, *utls.ApplicationSettingsExtensionNew:
+			return true
+		}
+		return false
+	})
 	// Iterate over extensions and check for utls.ALPNExtension
 	hasALPNExtension := false
 	for _, extension := range c.Extensions {
