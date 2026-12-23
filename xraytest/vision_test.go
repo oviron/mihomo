@@ -36,17 +36,20 @@ func (c *splitRecordConn) Write(p []byte) (int, error) {
 func TestVlessVisionTestseed(t *testing.T) {
 	tg := startTargets(t)
 	const flow = "xtls-rprx-vision"
-	start := func(t *testing.T, testseed []int) (*xray, obj) {
+	start := func(t *testing.T, testseed []int) (*xray, obj) { // nil leaves the option out
 		port := freePort(t)
 		x := startXray(t, inbound("vless", port, obj{
 			"clients":    []obj{{"id": userUUID, "flow": flow}},
 			"decryption": "none",
 		}, tlsStream()))
-		return x, obj{
+		mapping := obj{
 			"type": "vless", "port": port, "uuid": userUUID, "udp": true, "flow": flow,
 			"tls": true, "skip-cert-verify": true, "servername": "example.org",
-			"testseed": testseed,
 		}
+		if testseed != nil {
+			mapping["testseed"] = testseed
+		}
+		return x, mapping
 	}
 	// the inner ClientHello of this test is longer than 900 bytes
 	clientHellos := func(x *xray) (blocks []visionBlock) {
@@ -97,8 +100,8 @@ func TestVlessVisionTestseed(t *testing.T) {
 		}
 	})
 
-	t.Run("split-record", func(t *testing.T) {
-		x, mapping := start(t, []int{900, 500, 900, 256})
+	splitRecord := func(t *testing.T, testseed []int) {
+		x, mapping := start(t, testseed)
 		proxy := newProxy(t, mapping)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -128,5 +131,7 @@ func TestVlessVisionTestseed(t *testing.T) {
 		require.Equal(t, 0, cut.command)
 		require.NotNil(t, direct)
 		require.Equal(t, 45, direct.content, "the rest of the record")
-	})
+	}
+	t.Run("split-record", func(t *testing.T) { splitRecord(t, []int{900, 500, 900, 256}) })
+	t.Run("split-record-without-testseed", func(t *testing.T) { splitRecord(t, nil) })
 }
