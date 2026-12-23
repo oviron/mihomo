@@ -40,7 +40,10 @@ func ApplyPadding(buffer *buf.Buffer, command byte, userUUID *[]byte, paddingTLS
 		*userUUID = nil
 	}
 
-	buffer.Extend(int(paddingLen))
+	padding := buffer.Extend(int(paddingLen))
+	for i := range padding { // the buffer may come from a pool with old data in it
+		padding[i] = 0
+	}
 	log.Debugln("XTLS Vision write padding: command=%d, payloadLen=%d, paddingLen=%d", command, contentLen, paddingLen)
 }
 

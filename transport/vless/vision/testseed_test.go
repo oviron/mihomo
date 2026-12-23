@@ -252,3 +252,23 @@ func TestWriteBufferWithTestseedReshape(t *testing.T) {
 	assert.Equal(t, data, got)
 	assert.True(t, vc.writeDirect)
 }
+
+// The padding without testseed must not carry what the pool left in a buffer.
+func TestApplyPaddingZeroed(t *testing.T) {
+	buffer := buf.NewSize(PaddingHeaderLen + 1500)
+	defer buffer.Release()
+	for i := range buffer.FreeBytes() {
+		buffer.FreeBytes()[i] = 0xee // stale pool data
+	}
+	buffer.Resize(PaddingHeaderLen, 0)
+	_, err := buffer.Write(record(16))
+	require.NoError(t, err)
+	ApplyPadding(buffer, commandPaddingContinue, nil, true)
+	_, content := block(t, buffer.Bytes())
+	require.Equal(t, record(16), content)
+	padding := buffer.Bytes()[5+len(content):]
+	require.NotEmpty(t, padding)
+	for _, p := range padding {
+		require.Zero(t, p)
+	}
+}
