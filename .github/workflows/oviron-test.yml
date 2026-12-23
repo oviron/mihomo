@@ -56,4 +56,5 @@ jobs:
           echo "UNBOUND_BIN=$RUNNER_TEMP/bin/unbound" >> "$GITHUB_ENV"
           echo "MINIO_BIN=$RUNNER_TEMP/bin/minio" >> "$GITHUB_ENV"
       - name: Test
-        run: go test -tags ${{ steps.layer.outputs.tags }} -count=1 ./...
+        # xraytest of the full layer takes about ten minutes, the default timeout of go test
+        run: go test -tags ${{ steps.layer.outputs.tags }} -count=1 -timeout 25m ./...

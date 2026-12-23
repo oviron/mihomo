@@ -616,5 +616,5 @@ docker create --name x ghcr.io/xtls/xray-core:26.12.22 && docker cp x:/usr/local
 docker create --name m cgr.dev/chainguard/minio && docker cp m:/usr/bin/minio /tmp/xraybin/minio && docker rm m
 docker run --rm -v "$PWD":/src -v /tmp/xraybin:/xray:ro -e XRAY_BIN=/xray/xray -e MINIO_BIN=/xray/minio \
   --sysctl net.ipv4.ping_group_range="0 2147483647" -w /src -e GOFLAGS=-buildvcs=false \
-  golang:1.27 go test -tags with_gvisor -count=1 ./xraytest/ ./transport/...
+  golang:1.27 go test -tags with_gvisor -count=1 -timeout 25m ./xraytest/ ./transport/...
 ```
