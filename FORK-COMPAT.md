@@ -28,10 +28,13 @@ set the XTLS Vision writer follows Xray-core:
   hide it completely;
 - the padding phase ends, and direct copy starts, on the boundary of a TLS
   record, wherever the writes cut the records; what follows the boundary in
-  the same write goes out directly. Without the key a record that arrives cut
-  in two can start direct copy in the middle of the record.
+  the same write goes out directly. Without the key the switch is on a record
+  boundary too (MetaCubeX/mihomo#3578, below), but after the first whole
+  application data record of a write, and only if no record of another type
+  comes before it in that write.
 
-Fewer than four values mean Xray's defaults. Without the key nothing changes.
+Fewer than four values mean Xray's defaults. Without the key the padding is
+the one of upstream.
 
 ## Options read the way Xray-core writes them
 
@@ -111,6 +114,10 @@ Picked with their authors, each commit names its pull request:
 - MetaCubeX/mihomo#2836: the check of `geosite.dat` and `geoip.dat` no longer
   loads the `cn` lists and leaves them in memory. Here it also decodes the
   entries, so a broken download does not replace a working database.
+- MetaCubeX/mihomo#3578: without `testseed`, and in the VLESS listener, XTLS
+  Vision no longer switches to direct copy in the middle of an inner TLS
+  record. Here the padding is also zeroed: it could carry old data of the
+  buffer pool to the server.
 
 ## Tests
 
