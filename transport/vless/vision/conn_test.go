@@ -6,6 +6,7 @@ import (
 	"net"
 	"testing"
 
+	"github.com/metacubex/mihomo/common/buf"
 	N "github.com/metacubex/mihomo/common/net"
 )
 
@@ -213,9 +214,11 @@ func newTestVisionConn(outer, raw net.Conn) *Conn {
 
 func writeTestVisionBuffer(t *testing.T, vc *Conn, data []byte) {
 	t.Helper()
-	buffer := N.NewReadWaitOptions(nil, vc).NewBuffer()
-	if _, err := buffer.Write(data); err != nil {
-		t.Fatal(err)
+	front := N.CalculateFrontHeadroom(vc)
+	buffer := buf.NewSize(front + len(data) + N.CalculateRearHeadroom(vc)) // the data must fit whole
+	buffer.Resize(front, 0)
+	if n, err := buffer.Write(data); err != nil || n != len(data) {
+		t.Fatalf("wrote %d of %d bytes: %v", n, len(data), err)
 	}
 	if err := vc.WriteBuffer(buffer); err != nil {
 		t.Fatal(err)
