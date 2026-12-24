@@ -41,7 +41,7 @@ net/http) where upstream has them.
 
 What that means for `client-fingerprint`:
 
-| value | upstream v1.19.35 | this fork |
+| value | upstream v1.19.36 | this fork |
 |---|---|---|
 | `chrome` | Chrome 133 | Chrome 133, same ClientHello |
 | `firefox` | Firefox 148, with X25519MLKEM768 | Firefox 158, with X25519MLKEM768 |
