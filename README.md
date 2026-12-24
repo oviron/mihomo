@@ -9,7 +9,7 @@
 <p>
   <a href="https://github.com/oviron/mihomo/releases/latest"><img src="https://img.shields.io/github/v/release/oviron/mihomo?style=flat-square&color=FF6B00&logo=github" alt="Latest Release"></a>
   <a href="https://github.com/oviron/mihomo/actions/workflows/oviron-test.yml"><img src="https://img.shields.io/github/actions/workflow/status/oviron/mihomo/oviron-test.yml?branch=compat&style=flat-square&logo=githubactions&logoColor=white&label=compat%20tests" alt="Tests"></a>
-  <a href="https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35"><img src="https://img.shields.io/badge/upstream%20base-MetaCubeX%2Fmihomo%20v1.19.35-162B3D?style=flat-square" alt="Upstream Base"></a>
+  <a href="https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36"><img src="https://img.shields.io/badge/upstream%20base-MetaCubeX%2Fmihomo%20v1.19.36-162B3D?style=flat-square" alt="Upstream Base"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/oviron/mihomo?style=flat-square&color=2B6CB0" alt="GPL-3.0 License"></a>
 </p>
 
@@ -42,7 +42,7 @@ Each branch sits directly on top of the previous one so consumers can pick the s
 
 ## What Upstream Currently Lacks
 
-| Area | Upstream `v1.19.35` | This patchset | Layer |
+| Area | Upstream `v1.19.36` | This patchset | Layer |
 | :--- | :--- | :--- | :--- |
 | **Browser TLS parrots** | `firefox` = Firefox 148; no Chrome 155 | `firefox` = Firefox 158 (with 240B GREASE ECH + X25519MLKEM768); adds `chrome155` | `utls` |
 | **P-256 key-share & zstd CVE** | Drops P-256 private key; `klauspost/compress v1.17.9` | Keeps every classical key share; bumps `klauspost/compress` to `v1.20.4` (`GHSA-fpmh-frq8-7rj8`) | `utls` |
@@ -57,7 +57,7 @@ Every fix in `compat` and `full` is tested against a real `ghcr.io/xtls/xray-cor
 
 - **No permanent divergence:** patches are never stacked into a custom fork identity; module structure and config syntax stay compatible with upstream `MetaCubeX/mihomo`.
 - **Drop-on-rebase:** on every new upstream release tag `vNEW`, branches are rebased bottom-up (`utls` → `compat` → `full`), and any patch already landed in upstream is removed.
-- **Release naming:** tags follow `v<upstream>-<layer>.<n>` (for example `v1.19.35-compat.2`), with `mihomo-linux-arm64-<tag>.gz`, `mihomo-darwin-arm64-<tag>.gz`, and `SHA256SUMS`.
+- **Release naming:** tags follow `v<upstream>-<layer>.<n>` (for example `v1.19.36-compat.1`), with `mihomo-linux-arm64-<tag>.gz`, `mihomo-darwin-arm64-<tag>.gz`, and `SHA256SUMS`.
 - **Upstream docs & bug reports:** for general mihomo documentation see [wiki.metacubex.one](https://wiki.metacubex.one/) and [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo).
 
 ## Flint Ecosystem
