@@ -298,7 +298,9 @@ func fmXDNSStartTap(t *testing.T, port int, domains ...string) *fmXDNSTap {
 	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = pc.Close() })
+	// The socket stays open: a closed mKCP connection sends to its resolver for
+	// seconds more, and Xray could get the port for a UDP flow of a later test,
+	// which would take those queries for replies.
 	tap := &fmXDNSTap{addr: "udp://" + pc.LocalAddr().String(), domains: domains}
 	upstream := fmXDNSUpstream(t, port)
 	var client net.Addr
