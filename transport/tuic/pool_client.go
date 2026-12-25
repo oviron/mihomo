@@ -82,14 +82,20 @@ func (t *PoolClient) CloseAll(err error) {
 		{&t.tcpClients, &t.tcpClientsMutex},
 		{&t.udpClients, &t.udpClientsMutex},
 	} {
+		// ForceClose waits for a handshake in flight: detach the clients first, so
+		// that new dials do not wait for it on the mutex of the pool
+		var clients []Client
 		pool.mutex.Lock()
 		for it := pool.clients.Front(); it != nil; it = it.Next() {
 			if it.Value != nil {
-				it.Value.ForceClose(err)
+				clients = append(clients, it.Value)
 			}
 		}
 		pool.clients.Init()
 		pool.mutex.Unlock()
+		for _, client := range clients {
+			client.ForceClose(err)
+		}
 	}
 }
 

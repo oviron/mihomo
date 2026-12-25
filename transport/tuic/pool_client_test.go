@@ -50,3 +50,38 @@ func TestCloseAllForceClosesEveryPooledClientAndEmptiesThePools(t *testing.T) {
 	pool.CloseAll(errors.New("test"))
 	(&PoolClient{}).CloseAll(errors.New("test"))
 }
+
+type blockedClient struct {
+	countingClient
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *blockedClient) ForceClose(error) {
+	close(c.entered)
+	<-c.release
+}
+
+// A client in the middle of a handshake holds its ForceClose up, but not the
+// dials that need the pool.
+func TestCloseAllDoesNotHoldThePoolDuringAForceClose(t *testing.T) {
+	blocked := &blockedClient{entered: make(chan struct{}), release: make(chan struct{})}
+	pool := &PoolClient{}
+	pool.tcpClients.PushBack(blocked)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pool.CloseAll(errors.New("test"))
+	}()
+	<-blocked.entered
+	free := pool.tcpClientsMutex.TryLock()
+	if free {
+		pool.tcpClientsMutex.Unlock()
+	}
+	close(blocked.release)
+	<-done
+	if !free {
+		t.Fatal("CloseAll holds the mutex of the pool while a client closes")
+	}
+}
