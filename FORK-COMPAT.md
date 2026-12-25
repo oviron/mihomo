@@ -122,6 +122,17 @@ Picked with their authors, each commit names its pull request:
   its first packet to the reader of the closed tunnel, which also stayed behind
   (with a regression test). Here the one reader also survives an error of the
   IP stack, and a packet taken by a closing tunnel goes to the next one.
+- MetaCubeX/mihomo#3323: an invalid `filter` or `exclude-filter` of a group is
+  a config error, not a panic. Here the health check also keeps the spaces of
+  a filter: one that ends in an escaped space panicked there.
+- MetaCubeX/mihomo#3239: the health check has no data race with the update of
+  its provider.
+- MetaCubeX/mihomo#3201: when the default interface changes, the TUN listener
+  resets the sessions of Hysteria, Hysteria2 and TUIC instead of leaving them
+  to a 30-second idle timeout. Here the resets run in the background and new
+  TUIC dials do not wait for them (with a test on real sessions). An app that
+  opens the TUN itself, as on Android, has no such monitor and has to call
+  `tunnel.ResetOutboundSessions`.
 
 ## Tests
 
