@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -348,8 +349,12 @@ func (w *Masque) startLocked(ctx context.Context) error {
 				_, err := w.tunDevice.Read(bufs, sizes, 0)
 				if err != nil {
 					pool.Put(buf)
-					log.Errorln("[Masque](%s) error reading from TUN device: %v", w.name, err)
-					return
+					if errors.Is(err, os.ErrClosed) {
+						return
+					}
+					// such as a packet larger than buf; no one restarts this reader
+					log.Warnln("[Masque](%s) error reading from TUN device: %v, continuing...", w.name, err)
+					continue
 				}
 				select {
 				case w.tunCh <- buf[:sizes[0]]:
@@ -403,6 +408,14 @@ func (w *Masque) startLocked(ctx context.Context) error {
 			select {
 			case buf = <-w.tunCh:
 			case <-runCtx.Done():
+				return
+			}
+			if runCtx.Err() != nil { // both cases were ready: the packet is for the next tunnel
+				select {
+				case w.tunCh <- buf:
+				case <-w.runCtx.Done():
+					pool.Put(buf)
+				}
 				return
 			}
 			icmp, err := ipConn.WritePacket(buf)
