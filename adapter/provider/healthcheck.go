@@ -109,13 +109,10 @@ func (hc *HealthCheck) registerHealthCheckTask(url string, expectedStatus utils.
 }
 
 func splitAndAddFiltersToExtra(filter string, option *extraOption) {
-	filter = strings.TrimSpace(filter)
-	if len(filter) != 0 {
-		for _, regex := range strings.Split(filter, "`") {
-			regex = strings.TrimSpace(regex)
-			if len(regex) != 0 {
-				option.filters[regex] = struct{}{}
-			}
+	for _, regex := range strings.Split(filter, "`") {
+		// kept as it is written, like the group compiles it: a trimmed `HK\ ` ends in a bare backslash
+		if len(strings.TrimSpace(regex)) != 0 {
+			option.filters[regex] = struct{}{}
 		}
 	}
 }

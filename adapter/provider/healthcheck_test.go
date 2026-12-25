@@ -32,3 +32,12 @@ func TestHealthCheckProxiesCanBeReplacedDuringARound(t *testing.T) {
 	}
 	<-replaced
 }
+
+// The filter of a group reaches the health check of its providers. A space at its
+// end can be escaped, and the regex without that space does not compile.
+func TestHealthCheckKeepsTheSpacesOfAFilter(t *testing.T) {
+	hc := NewHealthCheck([]C.Proxy{adapter.NewProxy(outbound.NewDirect())}, "http://127.0.0.1:1/", 1, 300, true, nil)
+	defer hc.close()
+	hc.registerHealthCheckTask("http://127.0.0.1:2/", nil, "HK\\ `US", 300)
+	hc.check()
+}
