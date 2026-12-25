@@ -81,6 +81,9 @@ func testMasqueReconnect(t *testing.T, mode string) {
 		Network:    "h2",
 	}
 	option.IPStack.Mode = mode
+	if err = option.IPStack.validate(); err != nil {
+		t.Skip(err) // a build without the tag with_gvisor
+	}
 	outbound, err := NewMasque(option)
 	require.NoError(t, err)
 	defer outbound.Close()
