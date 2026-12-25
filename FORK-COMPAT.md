@@ -120,7 +120,8 @@ Picked with their authors, each commit names its pull request:
   buffer pool to the server.
 - MetaCubeX/mihomo#3687: a MASQUE (WARP) tunnel that reconnects no longer loses
   its first packet to the reader of the closed tunnel, which also stayed behind
-  (with a regression test).
+  (with a regression test). Here the one reader also survives an error of the
+  IP stack, and a packet taken by a closing tunnel goes to the next one.
 
 ## Tests
 
