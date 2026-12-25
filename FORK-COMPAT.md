@@ -118,6 +118,9 @@ Picked with their authors, each commit names its pull request:
   Vision no longer switches to direct copy in the middle of an inner TLS
   record. Here the padding is also zeroed: it could carry old data of the
   buffer pool to the server.
+- MetaCubeX/mihomo#3687: a MASQUE (WARP) tunnel that reconnects no longer loses
+  its first packet to the reader of the closed tunnel, which also stayed behind
+  (with a regression test).
 
 ## Tests
 
